@@ -1,0 +1,169 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-FileCopyrightText: 2026 Oculus Desktop
+ */
+
+/* What a person is told before approving. The descriptions are the app's; every other line is worked out here from
+ * what the policy actually allows, so an app cannot word it away. Goes into the AppStream data, Software and the
+ * parent's request as JSON; they turn it into translated text. */
+namespace AppServices {
+    public string facts (Manifest manifest) {
+        var access = Access.of (manifest);
+        var builder = new Json.Builder ();
+        builder.begin_object ();
+        builder.set_member_name ("digest").add_string_value (access.digest ());
+        builder.set_member_name ("needs-administrator").add_boolean_value (access.machine.length > 0);
+
+        var helper = false;
+        var command = false;
+        var commands = new GenericArray<string> ();
+        var writes = new GenericSet<string> (str_hash, str_equal);
+        var mounts = false;
+        foreach (unowned var a in manifest.actions.data) {
+            if (a.as_caller) {
+                continue;
+            }
+            if (a.is_helper ()) {
+                helper = true;
+            } else {
+                command = true;
+                commands.add (string.joinv (" ", a.command));
+            }
+            mounts = mounts || a.host_mounts;
+            foreach (unowned var path in a.write) {
+                writes.add (path);
+            }
+        }
+        builder.set_member_name ("root-helper").add_boolean_value (helper);
+        builder.set_member_name ("root-commands").add_boolean_value (command);
+        builder.set_member_name ("commands").begin_array ();
+        foreach (unowned var line in commands.data) {
+            builder.add_string_value (line);
+        }
+        builder.end_array ();
+        builder.set_member_name ("writable").begin_array ();
+        writes.foreach ((path) => builder.add_string_value (path));
+        builder.end_array ();
+        builder.set_member_name ("host-mounts").add_boolean_value (mounts);
+
+        builder.set_member_name ("policies").begin_array ();
+        foreach (unowned var p in manifest.policies.data) {
+            builder.begin_object ();
+            builder.set_member_name ("description").add_string_value (p.description_raw);
+            builder.set_member_name ("auth").add_string_value (p.auth);
+            if (p.translations.length > 0) {
+                var languages = new GenericArray<string> ();
+                p.translations.foreach ((language, text) => languages.add (language));
+                languages.sort (strcmp);
+                builder.set_member_name ("translations").begin_object ();
+                foreach (unowned var language in languages.data) {
+                    builder.set_member_name (language).add_string_value (p.translations[language]);
+                }
+                builder.end_object ();
+            }
+            builder.end_object ();
+        }
+        builder.end_array ();
+
+        builder.set_member_name ("services").begin_array ();
+        foreach (unowned var s in manifest.services.data) {
+            builder.begin_object ();
+            builder.set_member_name ("name").add_string_value (s.name);
+            builder.set_member_name ("system").add_boolean_value (s.system);
+            builder.set_member_name ("home").add_string_value (s.home);
+            builder.set_member_name ("network").add_boolean_value (s.network);
+            builder.set_member_name ("open-schedule").add_boolean_value (s.schedule_auth != Manifest.AUTHS[0]);
+            foreach (var entry in new string[] { "activation", "talk", "system-talk", "listen" }) {
+                builder.set_member_name (entry).begin_array ();
+                string[] items = s.activation;
+                if (entry == "talk") {
+                    items = s.talk;
+                } else if (entry == "system-talk") {
+                    items = s.system_talk;
+                } else if (entry == "listen") {
+                    items = s.listen_stream;
+                    foreach (unowned var address in s.listen_datagram) {
+                        items += address;
+                    }
+                }
+                foreach (unowned var item in items) {
+                    builder.add_string_value (item);
+                }
+                builder.end_array ();
+            }
+            builder.end_object ();
+        }
+        builder.end_array ().end_object ();
+        return Json.to_string (builder.get_root (), false);
+    }
+
+    private bool any (GenericSet<string> set, string prefix, string suffix = "") {
+        var found = false;
+        set.foreach ((item) => found = found || (item.has_prefix (prefix) && item.has_suffix (suffix)));
+        return found;
+    }
+
+    /* "new" for a part nothing was allowed of before, "changed" for one that asks for more, else "" */
+    private string mark (GenericSet<string> approved, string[] missing, string[] prefixes) {
+        if (!any (approved, prefixes[0])) {
+            return "new";
+        }
+        foreach (unowned var grant in missing) {
+            foreach (unowned var prefix in prefixes) {
+                if (grant.has_prefix (prefix)) {
+                    return "changed";
+                }
+            }
+        }
+        return "";
+    }
+
+    /* `facts` for an update, with what goes beyond what was allowed marked: "changed" on each policy and service,
+     * and a "changed" object for the lines that come from the actions. Nothing is marked for a first install. */
+    public string marked_facts (Manifest manifest, string[] missing, Access machine, Access personal) throws Error {
+        var approved = new GenericSet<string> (str_hash, str_equal);
+        foreach (unowned var set in new GenericSet<string>[] { machine.machine, personal.personal }) {
+            set.foreach ((item) => approved.add (item));
+        }
+        if (approved.length == 0) {
+            return facts (manifest);
+        }
+        var root = Json.from_string (facts (manifest));
+        var object = root.get_object ();
+
+        var policies = object.get_array_member ("policies");
+        for (var i = 0; i < manifest.policies.length; i++) {
+            unowned var p = manifest.policies[i];
+            string[] prefixes = { "policy:%s:".printf (p.name) };
+            foreach (unowned var name in p.actions) {
+                prefixes += "action:%s:".printf (name);
+            }
+            var changed = mark (approved, missing, prefixes);
+            if (changed != "") {
+                policies.get_object_element (i).set_string_member ("changed", changed);
+            }
+        }
+        var services = object.get_array_member ("services");
+        for (var i = 0; i < manifest.services.length; i++) {
+            var changed = mark (approved, missing, { "service:%s:".printf (manifest.services[i].name) });
+            if (changed != "") {
+                services.get_object_element (i).set_string_member ("changed", changed);
+            }
+        }
+
+        var lines = new Json.Object ();
+        if (object.get_boolean_member ("root-helper") && !any (approved, "action:", ":as-root")) {
+            lines.set_string_member ("root-helper", "new");
+        }
+        if (object.get_boolean_member ("host-mounts") && !any (approved, "action:", ":host-mounts")) {
+            lines.set_string_member ("host-mounts", "new");
+        }
+        foreach (unowned var grant in missing) {
+            if (grant.has_prefix ("action:") && grant.contains (":command:")) {
+                lines.set_string_member ("commands", "changed");
+            }
+        }
+        object.set_object_member ("changed", lines);
+        return Json.to_string (root, false);
+    }
+}

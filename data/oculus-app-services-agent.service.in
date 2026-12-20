@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedules of app services
+
+[Service]
+Type=dbus
+BusName=com.oculusdesktop.AppSchedules
+ExecStart=@libexecdir@/oculus-app-services-agent
+
+[Install]
+WantedBy=default.target

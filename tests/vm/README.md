@@ -1,0 +1,17 @@
+# Virtual machine tests
+
+These need a throwaway Oculus Desktop VM with SELinux enforcing, a subvolume home for a user `spikeu` (uid 1001) and
+root SSH. They replace files under `/usr` (`bootc usroverlay`), so never run them on a real computer.
+
+Copy `meson install --destdir` output to `/root/dest` and these scripts to `/root`, then:
+
+| Script | Checks |
+|---|---|
+| `setup.sh` | installs the host component with a throwaway signing key and a dummy app (`app.sh`) |
+| `run.sh` | services, actions, approval, refusals |
+| `gate.sh` | real installs and updates through Flatpak's deploy gate (needs the patched Flatpak in `/usr`) |
+| `personal.sh` | an app with only user services: each person allows it, and it can't be installed for one person alone (needs the patched Flatpak) |
+| `schedules.sh` | changing when a system service runs |
+| `approvefor.sh` | a parent's approval recorded by the family service (needs Strata in `/root/strata`) |
+
+`oculus-strata/tests/vm/strata.sh` runs Strata's real services the same way, after `setup.sh`.

@@ -1,0 +1,12 @@
+[Unit]
+Description=Services and permissions of Flatpak apps
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=com.oculusdesktop.AppServices
+ExecStart=@libexecdir@/oculus-app-servicesd
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,36 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-FileCopyrightText: 2026 Oculus Desktop
+ */
+
+int main (string[] args) {
+    var manager = new AppServices.Manager (new AppServices.Paths (), new AppServices.Layout ());
+    var loop = new MainLoop ();
+
+    // Before anyone's home is in use: only the queued boot actions
+    if (args.length > 1 && args[1] == "--boot") {
+        AppServices.Runner.run_queued.begin (manager.paths, manager, () => loop.quit ());
+        loop.run ();
+        return 0;
+    }
+
+    var status = 0;
+    manager.watch ();
+    Bus.own_name (BusType.SYSTEM, "com.oculusdesktop.AppServices", BusNameOwnerFlags.NONE, (connection) => {
+        try {
+            var executor = new AppServices.Executor (connection, manager);
+            connection.register_object ("/com/oculusdesktop/AppServices", executor);
+            // Agents answer this by reloading, and stopping what is no longer there
+            manager.units_changed.connect (() => executor.approvals_changed ());
+        } catch (IOError e) {
+            warning ("%s", e.message);
+            status = 1;
+            loop.quit ();
+        }
+    }, () => manager.reconcile.begin (), () => {
+        status = 1;
+        loop.quit ();
+    });
+    loop.run ();
+    return status;
+}

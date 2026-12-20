@@ -1,0 +1,8 @@
+d /etc/dbus-1/oculus-system-services 0755 root root -
+d /etc/dbus-1/oculus-session-services 0755 root root -
+d /etc/polkit-1/actions 0755 root root -
+d /var/lib/oculus-services 0755 root root -
+d /var/lib/oculus-services/approvals 0755 root root -
+d /var/lib/oculus-services/apps 0755 root root -
+d /var/lib/oculus-services/boot-queue 0700 root root -
+d /var/home/.oculus-store 0700 root root -

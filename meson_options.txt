@@ -1,0 +1,2 @@
+option('tools-only', type: 'boolean', value: false,
+       description: 'Only oculus-app-access, which the build that signs apps uses')

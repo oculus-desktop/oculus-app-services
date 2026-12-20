@@ -1,0 +1,16 @@
+# Actions apps queued for the next start, such as putting a home folder back: before anyone's home is in use
+[Unit]
+Description=Queued app actions
+DefaultDependencies=no
+RequiresMountsFor=/var/home /var/lib
+ConditionDirectoryNotEmpty=/var/lib/oculus-services/boot-queue
+After=local-fs.target systemd-journald.socket
+Before=systemd-homed.service display-manager.service systemd-user-sessions.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=@libexecdir@/oculus-app-servicesd --boot
+
+[Install]
+WantedBy=sysinit.target

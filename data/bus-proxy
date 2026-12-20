@@ -1,0 +1,21 @@
+#!/bin/bash
+# bus-proxy [--session RULES...] [--system RULES...]
+# The only buses an app service sees: filtered sockets "session" and "system" in the unit's runtime directory. It runs
+# as its own unit, so the service's sandbox (which hides the real sockets) does not apply to it.
+set -euo pipefail
+args=()
+while [ $# -gt 0 ]; do
+    case $1 in
+        --session) args+=("unix:path=$XDG_RUNTIME_DIR/bus" "$RUNTIME_DIRECTORY/session" --filter) ;;
+        --system) args+=("unix:path=/run/dbus/system_bus_socket" "$RUNTIME_DIRECTORY/system" --filter) ;;
+        --own=*|--talk=*) args+=("$1") ;;
+        *) echo "bus-proxy: unknown argument $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+exec {sync}<> <(:)
+xdg-dbus-proxy --fd="$sync" "${args[@]}" &
+# One byte says the sockets are listening
+timeout 10 head -c1 <&"$sync" >/dev/null
+systemd-notify --ready
+wait
