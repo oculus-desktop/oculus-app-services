@@ -72,6 +72,19 @@ void describe (Json.Object facts) {
     foreach (var node in facts.get_array_member ("commands").get_elements ()) {
         print ("  ! Runs as administrator: %s\n", node.get_string ());
     }
+    if (facts.has_member ("units") && facts.get_array_member ("units").get_length () > 0) {
+        string[] units = {};
+        foreach (var node in facts.get_array_member ("units").get_elements ()) {
+            units += node.get_string ();
+        }
+        print ("  ! Turns system services on and off: %s\n", string.joinv (", ", units));
+    }
+    if (facts.has_member ("extensions") && facts.get_array_member ("extensions").get_length () > 0) {
+        print ("  - Downloads optional parts of the app\n");
+    }
+    if (facts.has_member ("shares-folders") && facts.get_boolean_member ("shares-folders")) {
+        print ("  - Makes folders you choose available to the app\n");
+    }
     foreach (var node in facts.get_array_member ("policies").get_elements ()) {
         var policy = node.get_object ();
         print ("  - %s: %s\n", policy.get_string_member ("name"), description (policy));

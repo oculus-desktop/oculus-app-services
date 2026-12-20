@@ -5,7 +5,11 @@ After=dbus.service
 [Service]
 Type=dbus
 BusName=com.oculusdesktop.AppServices
-ExecStart=@libexecdir@/oculus-app-servicesd
+# Downloading from an OCI remote goes through Flatpak's authenticator, found on a session bus. The daemon's own starts
+# nothing else, and its socket is in a folder only root enters, which actions don't see
+RuntimeDirectory=oculus-app-services-bus
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/dbus-run-session --config-file=@datadir@/oculus-app-services/bus/bus.conf -- @libexecdir@/oculus-app-servicesd
 Restart=on-failure
 
 [Install]

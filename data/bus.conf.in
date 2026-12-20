@@ -1,0 +1,14 @@
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<!-- The bus of oculus-app-servicesd alone. Never add a standard service directory: what it starts, it starts as root -->
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=/run/oculus-app-services-bus</listen>
+  <auth>EXTERNAL</auth>
+  <servicedir>@datadir@/oculus-app-services/bus/services</servicedir>
+  <policy context="default">
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
