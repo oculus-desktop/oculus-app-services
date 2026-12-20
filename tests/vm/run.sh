@@ -2,7 +2,17 @@
 check() { local name=$1; shift; local out; if out=$("$@" 2>&1); then echo "PASS $name"; else echo "FAIL $name: $(echo "$out" | tail -3 | tr '\n' ' ' | cut -c1-260)"; fi; }
 U=(runuser -u spikeu -- env XDG_RUNTIME_DIR=/run/user/1001 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1001/bus)
 S=(busctl call com.oculusdesktop.AppServices /com/oculusdesktop/AppServices com.oculusdesktop.AppServices)
-M=(busctl --user --timeout=60 call com.oculusdesktop.Services.com.example.App.manager /t t.I Run)
+# A service answers its own app alone: a stand-in for the app is a process whose root holds the app's .flatpak-info
+as_app() { # $1 app ID, $2 where it is installed
+    printf '[Application]\nname=%s\n[Instance]\napp-path=%s/app/%s/x86_64/master/c/files\n' $1 "$2" $1 >/tmp/as-$3
+    chmod 644 /tmp/as-$3; }
+as_app com.example.App /var/lib/flatpak own
+as_app com.example.Other /var/lib/flatpak other
+as_app com.example.App /var/home/spikeu/.local/share/flatpak copy
+B=(bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc /etc
+   --proc /proc --dev /dev --bind /run /run --ro-bind)
+CALL=(busctl --user --timeout=60 call com.oculusdesktop.Services.com.example.App.manager /t t.I Run)
+M=("${B[@]}" /tmp/as-own /.flatpak-info "${CALL[@]}")
 home=/var/home/spikeu
 btrfs subvolume show $home >/dev/null 2>&1 || { mv $home $home.old; btrfs -q subvolume create $home; cp -a $home.old/. $home/; chown -R spikeu:spikeu $home; restorecon -R $home; }
 G=/etc/systemd/user/oas-com.example.App_manager.service
@@ -19,6 +29,10 @@ check polkit-action pkaction --action-id com.example.App.rollback
 "${U[@]}" systemctl --user restart oculus-app-services-agent >/dev/null 2>&1; sleep 4
 check timer-enabled "${U[@]}" systemctl --user is-active oas-com.example.App_snapshot_hourly.timer
 check timer-task-runs "${U[@]}" systemctl --user start oas-com.example.App_snapshot@hourly.service
+refused_caller() { local out; out=$("$@" 2>&1) && { echo "was answered"; return 1; }; grep -q "Access denied" <<<"$out" || { echo "$out"; return 1; }; }
+check host-caller-refused refused_caller "${U[@]}" "${CALL[@]}" ss list ''
+check other-app-refused refused_caller "${U[@]}" "${B[@]}" /tmp/as-other /.flatpak-info "${CALL[@]}" ss list ''
+check own-copy-refused refused_caller "${U[@]}" "${B[@]}" /tmp/as-copy /.flatpak-info "${CALL[@]}" ss list ''
 check action-create bash -c "${U[*]} ${M[*]} ss create one | grep -q '\"0'"
 "${U[@]}" "${M[@]}" ss create two
 check snapshot-exists test -d /var/home/.oculus-store/com.example.App/1001/one

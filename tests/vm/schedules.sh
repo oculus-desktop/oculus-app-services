@@ -45,7 +45,7 @@ check fixed-refused bash -c "! ${U[*]} ${S[*]} SetSchedule 'sssasasasb' $ID job 
 check turned-off bash -c "${U[*]} ${S[*]} SetSchedule 'sssasasasb' $ID job daily 1 daily 0 0 false && ! systemctl is-active oas-${ID}_job_daily.timer"
 
 # The app itself, through its own schedules interface
-printf '[Application]\nname=%s\n' $ID >/tmp/sys-info; chmod 644 /tmp/sys-info
+printf '[Application]\nname=%s\n[Instance]\napp-path=/var/lib/flatpak/app/%s/x86_64/master/c/files\n' $ID $ID >/tmp/sys-info; chmod 644 /tmp/sys-info
 A=("${U[@]}" bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 --ro-bind /etc /etc --proc /proc --dev /dev --bind /run /run --ro-bind /tmp/sys-info /.flatpak-info)
 P=(busctl --user call com.oculusdesktop.AppSchedules /com/oculusdesktop/AppSchedules com.oculusdesktop.AppSchedules)
 "${U[@]}" systemctl --user restart oculus-app-services-agent; sleep 3

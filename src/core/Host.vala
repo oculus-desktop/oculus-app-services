@@ -97,6 +97,18 @@ namespace AppServices {
             return false;
         }
 
+        /* Whether a process's /.flatpak-info is of this app as installed for everyone, which is how an app with
+         * services comes: a copy of one person's, from anywhere, can't be taken for it */
+        public bool is_app (KeyFile info, string app_id) {
+            try {
+                return info.get_string ("Application", "name") == app_id
+                    && info.get_string ("Instance", "app-path")
+                        .has_prefix (Path.build_filename (flatpak, "app", app_id) + "/");
+            } catch (Error e) {
+                return false;
+            }
+        }
+
         /* The command line a `Then=` name stands for, or null where the image doesn't offer it to this app */
         public string[]? host_command (string name, string app_id) {
             try {

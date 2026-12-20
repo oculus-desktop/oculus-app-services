@@ -57,8 +57,10 @@ Everything is declared in the policy, shown before approval, and refused if unkn
 | `Capabilities=` | the capabilities actions can list | system services |
 | `Uses=other` | the sockets of another system service of the app, in `{runtime}` | `other` is persistent and uses none |
 
-`Exec=` may hold `{runtime}` and `{state}`. A policy with `Active=yes` is only for someone at the computer. A system
-service asks `CheckCaller` whether whoever called it is its app, approved and allowed. Services with `Paths=` or
+`Exec=` may hold `{runtime}` and `{state}`. A policy with `Active=yes` is only for someone at the computer.
+
+A service is called only by its own app: its D-Bus proxy refuses everyone else, host tools and scripts included. A
+system service still asks `CheckCaller` whether this caller is approved and allowed. Services with `Paths=` or
 `Capabilities=` run in the same SELinux domain as root actions.
 
 `MinPlatform=`, `NeedsLibraries=`, `NeedsPrograms=` and `Required=` say what a service needs from the computer. An app

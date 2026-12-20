@@ -127,10 +127,7 @@ namespace AppServices {
         private async uint app_caller (AppServices.Service service, Manifest manifest, string on_behalf)
             throws Error {
             var behalf_pid = yield pid_of (on_behalf);
-            var info = "/proc/%u/root/.flatpak-info".printf (behalf_pid);
-            var key = new KeyFile ();
-            key.load_from_file (info, KeyFileFlags.NONE);
-            if (!service.system || key.get_string ("Application", "name") != manifest.app_id) {
+            if (!service.system || !runs_app (behalf_pid, manifest.app_id)) {
                 throw new ServiceError.NOT_ALLOWED ("Not this app's caller");
             }
             return yield uid_of (on_behalf);
@@ -291,10 +288,27 @@ namespace AppServices {
             if (Posix.stat ("/proc/%u".printf (pid), out info) != 0 || info.st_uid != uid) {
                 return false;
             }
+            return runs_app (pid, manifest.app_id);
+        }
+
+        /* For a service's proxy, before it passes on a call: whether the calling process is the service's own app. A
+         * system service is called by every person's copy; a person's service by their own. */
+        public async bool admits (uint pid, BusName sender) throws Error {
+            Manifest manifest;
+            var service = yield caller_service (sender, out manifest);
+            var uid = yield uid_of (sender);
+            Posix.Stat info;
+            if (!service.system && (Posix.stat ("/proc/%u".printf (pid), out info) != 0 || info.st_uid != uid)) {
+                return false;
+            }
+            return runs_app (pid, manifest.app_id);
+        }
+
+        private bool runs_app (uint pid, string app_id) {
             try {
                 var key = new KeyFile ();
                 key.load_from_file ("/proc/%u/root/.flatpak-info".printf (pid), KeyFileFlags.NONE);
-                return key.get_string ("Application", "name") == manifest.app_id;
+                return manager.paths.is_app (key, app_id);
             } catch (Error e) {
                 return false;
             }

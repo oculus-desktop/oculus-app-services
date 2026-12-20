@@ -4,10 +4,12 @@
 # as its own unit, so the service's sandbox (which hides the real sockets) does not apply to it.
 set -euo pipefail
 args=()
+# Every call that comes in from a peer the service doesn't talk to is checked: only the service's own app gets through
+ask=--ask=com.oculusdesktop.AppServices,/com/oculusdesktop/AppServices,com.oculusdesktop.AppServices,Admits
 while [ $# -gt 0 ]; do
     case $1 in
-        --session) args+=("unix:path=$XDG_RUNTIME_DIR/bus" "$RUNTIME_DIRECTORY/session" --filter) ;;
-        --system) args+=("unix:path=/run/dbus/system_bus_socket" "$RUNTIME_DIRECTORY/system" --filter) ;;
+        --session) args+=("unix:path=$XDG_RUNTIME_DIR/bus" "$RUNTIME_DIRECTORY/session" --filter "$ask") ;;
+        --system) args+=("unix:path=/run/dbus/system_bus_socket" "$RUNTIME_DIRECTORY/system" --filter "$ask") ;;
         --own=*|--talk=*) args+=("$1") ;;
         *) echo "bus-proxy: unknown argument $1" >&2; exit 2 ;;
     esac

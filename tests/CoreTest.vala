@@ -646,6 +646,28 @@ void test_shareable () {
     }
 }
 
+void test_is_app () {
+    var paths = new Paths ();
+    var mine = "[Application]\nname=com.example.App\n[Instance]\napp-path=";
+    string[] yes = { "/var/lib/flatpak/app/com.example.App/x86_64/stable/c/files" };
+    string[] no = { "/var/home/a/.local/share/flatpak/app/com.example.App/x86_64/stable/c/files",
+                    "/var/lib/flatpak/app/com.example.App.Other/x86_64/stable/c/files", "" };
+    try {
+        foreach (unowned var path in yes) {
+            var key = new KeyFile ();
+            key.load_from_data (mine + path, -1, KeyFileFlags.NONE);
+            assert (paths.is_app (key, "com.example.App") && !paths.is_app (key, "com.example.Other"));
+        }
+        foreach (unowned var path in no) {
+            var key = new KeyFile ();
+            key.load_from_data (mine + path, -1, KeyFileFlags.NONE);
+            assert (!paths.is_app (key, "com.example.App"));
+        }
+    } catch (KeyFileError e) {
+        error ("%s", e.message);
+    }
+}
+
 void test_identity () {
     string app, service;
     bool system;
@@ -912,6 +934,7 @@ int main (string[] args) {
     Test.add_func ("/every-key-told", test_every_key_told);
     Test.add_func ("/accounts", test_accounts);
     Test.add_func ("/identity", test_identity);
+    Test.add_func ("/is-app", test_is_app);
     Test.add_func ("/shareable", test_shareable);
     Test.add_func ("/every-grant-is-shown", test_every_grant_is_shown);
     Test.add_func ("/grants", test_grants);

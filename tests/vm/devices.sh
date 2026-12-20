@@ -84,8 +84,12 @@ approve() {
     local digest; digest=$("${S[@]}" Review s com.example.App | grep -o '\\"digest\\":\\"[0-9a-f]*' | grep -o '[0-9a-f]\{64\}')
     "${U[@]}" "${S[@]}" Approve ss com.example.App "$digest"
 }
+# A service answers its own app alone: a stand-in for the app is a process whose root holds the app's .flatpak-info
+printf '[Application]\nname=com.example.App\n[Instance]\napp-path=/var/lib/flatpak/app/com.example.App/x86_64/master/c/files\n' >/var/tmp/flatpak-info; chmod 644 /var/tmp/flatpak-info
+inapp=(bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib64 /lib64 --ro-bind /etc /etc --proc /proc --dev /dev
+       --ro-bind /run /run --ro-bind /var/tmp /var/tmp --ro-bind /var/tmp/flatpak-info /.flatpak-info)
 report() {  # system service, then a Python expression over the report `r`
-    busctl --timeout=30 --json=short call $svc.$1 /t t.P Report | python3 -c 'import json,sys
+    "${inapp[@]}" busctl --timeout=30 --json=short call $svc.$1 /t t.P Report | python3 -c 'import json,sys
 r = json.loads(json.load(sys.stdin)["data"][0])
 if not eval(sys.argv[1]): sys.exit(json.dumps(r))' "$2"
 }
@@ -115,12 +119,11 @@ check host-etc-refused report host 'r["write-etc"] != "yes"'
 check host-capability report host 'int(r["caps"], 16) == 1 << 10'
 
 sleep 2
-audio=$("${U[@]}" busctl --user --timeout=30 call $svc.audio /t t.P Report 2>&1)
+audio=$("${U[@]}" "${inapp[@]}" busctl --user --timeout=30 call $svc.audio /t t.P Report 2>&1)
 check audio-reaches-pipewire bash -c '[[ $1 == *"pipewire\\\": \\\"yes"* ]]' _ "$audio"
 check audio-no-session-bus bash -c '[[ $1 != *"session-bus-socket\\\": \\\"yes"* && $1 == *session-bus-socket* ]]' _ "$audio"
 
-# CheckCaller: a stand-in for the app is a process whose root holds the app's .flatpak-info
-printf '[Application]\nname=com.example.App\n' >/var/tmp/flatpak-info; chmod 644 /var/tmp/flatpak-info
+# CheckCaller
 cat >/var/tmp/ask.py <<'P'
 import sys
 from gi.repository import Gio, GLib
@@ -128,15 +131,11 @@ print(Gio.bus_get_sync(Gio.BusType.SYSTEM).call_sync('com.oculusdesktop.Services
       'Ask', GLib.Variant('(s)', (sys.argv[1],)), None, 0, 30000, None).unpack()[0])
 P
 chmod 644 /var/tmp/ask.py
-boxed() {
-    "${U[@]}" bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib64 /lib64 --ro-bind /etc /etc \
-        --proc /proc --dev /dev --ro-bind /run /run --ro-bind /var/tmp /var/tmp \
-        --ro-bind /var/tmp/flatpak-info /.flatpak-info python3 /var/tmp/ask.py "$1"
-}
+boxed() { "${U[@]}" "${inapp[@]}" python3 /var/tmp/ask.py "$1"; }
 check caller-is-app bash -c '[[ $1 == "allowed 1001" ]] || { echo "$1"; false; }' _ "$(boxed peek 2>&1)"
 check caller-not-at-computer bash -c '[[ $1 == refused*"Not authorized"* ]] || { echo "$1"; false; }' _ "$(boxed control 2>&1)"
 check caller-unknown-policy bash -c '[[ $1 == refused* ]] || { echo "$1"; false; }' _ "$(boxed nothing 2>&1)"
-check caller-not-flatpak bash -c '[[ $1 == refused* ]] || { echo "$1"; false; }' _ "$("${U[@]}" python3 /var/tmp/ask.py peek 2>&1)"
+check host-caller-refused bash -c '[[ $1 == *AccessDenied* ]] || { echo "$1"; false; }' _ "$("${U[@]}" python3 /var/tmp/ask.py peek 2>&1)"
 
 # Taking an ID away takes its access back, without asking again
 app '1209:0002;' '' 2; sleep 4; approve >/dev/null; sleep 12  # a new ID is a new question
