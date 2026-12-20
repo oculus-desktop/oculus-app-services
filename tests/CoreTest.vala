@@ -230,6 +230,278 @@ void test_host_steps () {
     }
 }
 
+Platform release (string version, string have) {
+    try {
+        return Platform.from_list ("version " + version + "\n" + have);
+    } catch (Error e) {
+        error ("%s", e.message);
+    }
+}
+
+void test_platform () {
+    assert (Platform.compare_versions ("27", "27.0") == 0);
+    assert (Platform.compare_versions ("27.9", "27.10") < 0);
+    assert (Platform.compare_versions ("28.0", "27.4") > 0);
+
+    var text = changed ("Exec=libexec/example-manager\n",
+                        "Exec=libexec/example-manager\nMinPlatform=27.1\nNeedsLibraries=libglib-2.0.so.0;\n"
+                        + "NeedsPrograms=/usr/bin/python3;\n");
+    var manifest = parse (text);
+    // The snapshot action's command is needed by both services that may run it
+    var have = "library libglib-2.0.so.0\nprogram /usr/bin/python3\nprogram /usr/bin/btrfs\n";
+    assert (release ("27.1", have).assess (manifest).length == 0);
+    assert (string.joinv (",", release ("27.0", have).assess (manifest)) == "Oculus Desktop 27.1 or later");
+    var bare = release ("27.1", "library libother.so\n").assess (manifest);
+    assert (string.joinv (",", bare) == "libglib-2.0.so.0,/usr/bin/python3,/usr/bin/btrfs");
+
+    // An optional service is left out rather than refusing the app
+    var optional = parse (text.replace ("MinPlatform=27.1\n", "MinPlatform=28.0\nRequired=no\n"));
+    assert (release ("27.1", have).assess (optional).length == 0);
+    assert (!optional.service ("manager").available && optional.service ("snapshot").available);
+    var generator = new Generator (optional, new Layout (), "/copy");
+    generator.generate ();
+    var all = new StringBuilder ();
+    foreach (unowned var path in generator.output.get_keys ()) {
+        all.append (path).append_c ('\n');
+    }
+    assert (!all.str.contains ("-manager.service") && all.str.contains ("-snapshot@.service"));
+
+    // Requirements are not access, and are told to Software
+    assert (Access.of (manifest).digest () == Access.of (parse (example ())).digest ());
+    assert (facts (manifest).contains ("\"min-platform\":\"27.1\""));
+
+    foreach (unowned var bad in new string[] { "MinPlatform=next", "NeedsLibraries=../x.so", "NeedsLibraries=glib",
+                                               "NeedsPrograms=/bin/sh", "NeedsPrograms=/usr/bin/../x",
+                                               "Required=maybe" }) {
+        assert (refused (changed ("Exec=libexec/example-manager\n", "Exec=libexec/example-manager\n" + bad + "\n")));
+    }
+    assert (refused (changed ("App=com.example.App\n", "App=com.example.App\nOSVersion=27.0\n")));
+}
+
+/* A release lists what it has, and an app's installed files are held against the list of the one to come */
+void test_upgrade () {
+    try {
+        var root = DirUtils.make_tmp ("oas-release-XXXXXX");
+        foreach (unowned var directory in new string[] { "usr/lib64", "usr/bin", "usr/sbin",
+                                                         "usr/share/oculus-app-services/devices.d" }) {
+            assert (DirUtils.create_with_parents (Path.build_filename (root, directory), 0755) == 0);
+        }
+        foreach (unowned var file in new string[] { "usr/lib64/libglib-2.0.so.0", "usr/lib64/notes.txt",
+                                                    "usr/bin/btrfs", "usr/bin/env", "usr/bin/python3", "usr/bin/readme",
+                                                    "usr/share/oculus-app-services/devices.d/smbus.ini" }) {
+            FileUtils.set_contents (Path.build_filename (root, file), "x");
+        }
+        assert (FileUtils.chmod (Path.build_filename (root, "usr/bin/btrfs"), 0755) == 0);
+        assert (FileUtils.chmod (Path.build_filename (root, "usr/bin/env"), 0755) == 0);
+        assert (FileUtils.chmod (Path.build_filename (root, "usr/bin/python3"), 0755) == 0);
+        var list = new Platform ("27.0", root).list ();
+        assert (list == "version 27.0\nbus smbus\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
+                + "program /usr/bin/env\nprogram /usr/bin/python3\n");
+
+        var apps = Path.build_filename (root, "apps");
+        var files = Path.build_filename (apps, "com.example.App", "current");
+        assert (DirUtils.create_with_parents (Path.build_filename (files, "share/oculus-service"), 0755) == 0);
+        assert (DirUtils.create_with_parents (Path.build_filename (files, "libexec"), 0755) == 0);
+        FileUtils.set_contents (Path.build_filename (files, "share/oculus-service/policy.ini"), example ());
+        FileUtils.set_contents (Path.build_filename (files, "libexec/example-manager"), "#!/usr/bin/env python3\n");
+        assert (Platform.from_list (list).blockers (apps).length == 0);
+
+        // The interpreter goes with the script, declared or not
+        var without = Platform.from_list (list.replace ("program /usr/bin/python3\n", ""));
+        assert (string.joinv ("|", without.blockers (apps)) == "com.example.App\t/usr/bin/python3");
+        assert (Platform.from_list (list).blockers (Path.build_filename (root, "none")).length == 0);
+    } catch (Error e) {
+        error ("%s", e.message);
+    }
+    foreach (unowned var bad in new string[] { "", "library libglib-2.0.so.0\n", "version 27.0\n" }) {
+        try {
+            Platform.from_list (bad);
+            assert_not_reached ();
+        } catch (Error e) {
+        }
+    }
+}
+
+const string LIGHTS = """
+[Manifest]
+App=com.example.App
+
+[Devices lights]
+Description=Control the lights of your keyboard
+Hid=1532:0084;0018:0cf2:5130;
+Usb=046d:c336;
+Buses=smbus;
+
+[Service server]
+Type=system
+Activation=persistent
+Exec=libexec/server
+Devices=lights;
+""";
+
+void test_devices () {
+    var buses = Environment.get_variable ("BUSES");
+    var manifest = parse (LIGHTS);
+    var layout = new Layout () { buses = buses };
+    var generator = new Generator (manifest, layout, "/copy");
+    generator.generate ();
+    var group = device_group (APP, "lights");
+    assert (group.length == 16);
+    var rules = generator.output["/etc/udev/rules.d/70-oas-com.example.App.rules"];
+    assert (rules.contains ("KERNELS==\"*:1532:0084.*\"") && rules.contains ("KERNELS==\"0018:0CF2:5130.*\""));
+    assert (rules.contains ("ATTR{idVendor}==\"046d\"") && rules.contains ("SUBSYSTEM==\"i2c-dev\""));
+    assert (rules.contains ("g:" + group + ":rw"));
+    // No line hands a node over without ruling out security keys, except a whole bus
+    foreach (unowned var line in rules.split ("\n")) {
+        assert (line == "" || line.contains ("ID_FIDO_TOKEN") || line.contains ("i2c-dev"));
+    }
+    var unit = generator.output["/etc/systemd/system/oas-com.example.App-server.service"];
+    assert (unit.contains ("DevicePolicy=closed\nDeviceAllow=char-hidraw rw\nDeviceAllow=char-i2c rw\n"
+                           + "DeviceAllow=char-usb_device rw\nSupplementaryGroups=" + group + "\n"));
+    assert (!unit.contains ("PrivateDevices") && unit.contains ("AF_NETLINK"));
+    assert (generator.output["/etc/modules-load.d/70-oas-com.example.App.conf"] == "i2c-dev\n");
+    assert (generator.output["/etc/sysusers.d/oas-devices-com.example.App.conf"] == "g %s -\n".printf (group));
+
+    var access = Access.of (manifest);
+    assert (access.machine.contains ("devices:lights:hid") && access.machine.contains ("devices:lights:bus:smbus"));
+    assert (Access.of (parse (LIGHTS.replace ("1532:0084;", "1532:0084;1532:0085;"))).digest () == access.digest ());
+    assert (facts (manifest).contains ("\"buses\":[\"smbus\"]"));
+    assert (release ("27", "library libother.so\n").assess (manifest)[0] == "the smbus bus");
+
+    foreach (unowned var bad in new string[] { "Hid=1532:*", "Hid=1532", "Hid=1532:0000", "Hid=1532:00AB",
+                                               "Usb=0018:0cf2:5130", "Buses=../x" }) {
+        assert (refused (LIGHTS.replace ("Hid=1532:0084;0018:0cf2:5130;\nUsb=046d:c336;\nBuses=smbus;\n",
+                                         bad + "\n")));
+    }
+    assert (refused (LIGHTS.replace ("Type=system", "Type=user")));
+    assert (refused (LIGHTS.replace ("Devices=lights;", "Devices=other;")));
+}
+
+const string PAIR = """
+[Manifest]
+App=com.example.App
+
+[Service server]
+Type=system
+Activation=persistent
+Exec=libexec/server;--socket;unix:{runtime}/s.sock;--config={state}
+
+[Service daemon]
+Type=system
+Activation=persistent;dbus
+Exec=libexec/daemon;{runtime}/s.sock
+Uses=server
+Policies=control;
+
+[Service audio]
+Type=user
+Activation=persistent
+Exec=libexec/audio
+Session=audio
+
+[Policy control]
+Description=Change the lights
+Auth=yes
+Active=yes
+""";
+
+void test_host_access () {
+    var manifest = parse (PAIR);
+    var generator = new Generator (manifest, new Layout (), "/copy");
+    generator.generate ();
+    var server = generator.output["/etc/systemd/system/oas-com.example.App-server.service"];
+    assert (server.contains ("unix:%t/oas-com.example.App-server-shared/s.sock"));
+    assert (server.contains ("--config=%S/oculus-services/com.example.App/server\n"));
+    assert (server.contains ("RuntimeDirectory=oas-com.example.App-server-shared\nRuntimeDirectoryMode=0750"));
+    var daemon = generator.output["/etc/systemd/system/oas-com.example.App-daemon.service"];
+    assert (daemon.contains ("Requires=oas-com.example.App-server.service") && daemon.contains ("SupplementaryGroups=oas-use-"));
+    assert (!daemon.contains ("SELinuxContext"));
+    var audio = generator.output["/etc/systemd/user/oas-com.example.App-audio.service"];
+    assert (audio.contains ("BindReadOnlyPaths=-%t/pipewire-0"));
+    var polkit = generator.output["/etc/polkit-1/actions/com.example.App.policy"];
+    assert (polkit.contains ("<allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes"));
+
+    var contained = parse (PAIR.replace ("Uses=server", "Uses=server\nPaths=/var/lib/x:rw;/etc/x:ro;\n"
+                                         + "Capabilities=CAP_NET_ADMIN"));
+    var other = new Generator (contained, new Layout (), "/copy");
+    other.generate ();
+    var held = other.output["/etc/systemd/system/oas-com.example.App-daemon.service"];
+    assert (held.contains ("ReadWritePaths=/var/lib/x\n") && held.contains ("BindReadOnlyPaths=/etc/x\n"));
+    assert (held.contains ("AmbientCapabilities=CAP_NET_ADMIN") && held.contains ("SELinuxContext="));
+    var access = Access.of (contained);
+    assert (Access.beyond (access.machine, Access.of (manifest).machine).length > 0);
+    assert (Access.beyond (Access.of (manifest).machine, access.machine).length == 0);
+
+    foreach (unowned var bad in new string[] { "/etc/x:rw", "/usr/lib:rw", "/var/lib/oculus-services:rw",
+                                               "/var/lib/flatpak/app:rw", "/var/home/a:ro", "/var/lib/../etc:rw",
+                                               "/proc:ro", "/:ro", "relative:ro", "/var/lib/x" }) {
+        assert (refused (PAIR.replace ("Uses=server", "Uses=server\nPaths=" + bad + ";")));
+    }
+    assert (refused (PAIR.replace ("Uses=server", "Uses=audio")));
+    assert (refused (PAIR.replace ("Uses=server", "Uses=daemon")));
+    assert (refused (PAIR.replace ("Session=audio", "Session=audio\nCapabilities=CAP_CHOWN")));
+    assert (refused (PAIR.replace ("Uses=server", "Capabilities=CAP_SYS_MODULE")));
+    assert (refused (PAIR.replace ("Exec=libexec/audio", "Exec=libexec/audio;{runtime}")));
+
+    // Lifting a limit asks again; adding one doesn't
+    var limited = Access.of (manifest);
+    var open_ = Access.of (parse (PAIR.replace ("Active=yes\n", "")));
+    assert (Access.beyond (open_.machine, limited.machine).length + Access.beyond (open_.personal, limited.personal).length > 0);
+    assert (Access.beyond (limited.personal, open_.personal).length == 0);
+    // An approval from before there was such a limit stays good
+    var before = new Access ();
+    open_.personal.foreach ((item) => {
+        if (!item.has_suffix (":remote")) {
+            before.personal.add (item);
+        }
+    });
+    assert (Access.beyond (open_.personal, before.personal).length == 0);
+    try {
+        var approvals = new Approvals (DirUtils.make_tmp ("approvals-XXXXXX"));
+        approvals.approve_user (APP, 1000, open_);
+        approvals.narrow (APP, limited);
+        assert (approvals.missing_personal (APP, 1000, limited).length == 0);
+        assert (approvals.missing_personal (APP, 1000, open_).length > 0);
+    } catch (Error e) {
+        error ("%s", e.message);
+    }
+}
+
+/* Every key a service may have either widens what is approved and is told to the person, or is listed here as
+ * giving nothing */
+void test_every_key_told () {
+    var base_text = "[Manifest]\nApp=%s\n[Devices d]\nDescription=D\nBuses=smbus;\n".printf (APP)
+                    + "[Policy p]\nDescription=P\nAuth=yes\n"
+                    + "[Service other]\nType=system\nActivation=persistent\nExec=libexec/o\n"
+                    + "[Service s]\nType=system\nActivation=timer\nExec=libexec/s\n";
+    var granting = new HashTable<string, string> (str_hash, str_equal);
+    granting["Network"] = "Network=yes";
+    granting["Talk"] = "Talk=org.example.A";
+    granting["SystemTalk"] = "SystemTalk=org.example.A";
+    granting["Policies"] = "Policies=p;";
+    granting["ScheduleAuth"] = "ScheduleAuth=yes";
+    granting["Devices"] = "Devices=d;";
+    granting["Uses"] = "Uses=other";
+    granting["Paths"] = "Paths=/var/lib/x:ro;";
+    granting["Capabilities"] = "Capabilities=CAP_CHOWN";
+    var before = parse (base_text);
+    foreach (unowned var key in granting.get_keys ()) {
+        var after = parse (base_text + granting[key] + "\n");
+        if (Access.of (after).digest () == Access.of (before).digest ()) {
+            error ("%s grants nothing", key);
+        }
+        if (facts (after) == facts (before)) {
+            error ("%s is not told", key);
+        }
+    }
+    // These need another kind of service, and are covered by the tests of their own
+    string[] elsewhere = { "Type", "Activation", "Home", "Session", "ListenStream", "ListenDatagram" };
+    string[] no_access = { "Exec", "MinPlatform", "NeedsLibraries", "NeedsPrograms", "Required" };
+    foreach (unowned var key in Manifest.SERVICE_KEYS) {
+        assert (granting.contains (key) || key in elsewhere || key in no_access);
+    }
+}
+
 void test_cron () {
     assert_cmpstr (cron ("@hourly"), CompareOperator.EQ, "*-*-* *:00:00");
     assert_cmpstr (cron ("30 9 * * 1-5"), CompareOperator.EQ, "Mon,Tue,Wed,Thu,Fri *-*-* 09:30:00");
@@ -398,6 +670,11 @@ int main (string[] args) {
     Test.add_func ("/marked-facts", test_marked_facts);
     Test.add_func ("/translations", test_translations);
     Test.add_func ("/host-steps", test_host_steps);
+    Test.add_func ("/platform", test_platform);
+    Test.add_func ("/upgrade", test_upgrade);
+    Test.add_func ("/devices", test_devices);
+    Test.add_func ("/host-access", test_host_access);
+    Test.add_func ("/every-key-told", test_every_key_told);
     Test.add_func ("/cron", test_cron);
     Test.add_func ("/parameters", test_parameters);
     Test.add_func ("/units", test_units);

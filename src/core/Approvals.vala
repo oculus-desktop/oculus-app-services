@@ -101,8 +101,26 @@ namespace AppServices {
                     changed = true;
                 }
             }
+            // A version that limits more is remembered as such, so lifting the limit asks again
+            keep_limits (record.machine, wanted.machine, kept.machine, ref changed);
+            keep_limits (record.personal, wanted.personal, kept.personal, ref changed);
             if (changed) {
                 write (path, kept);
+            }
+        }
+
+        private static void keep_limits (GenericSet<string> record, GenericSet<string> wanted,
+                                         GenericSet<string> kept, ref bool changed) {
+            string[] limits = {};
+            wanted.foreach ((item) => {
+                if (item.has_suffix (":active-only") && !record.contains (item)
+                    && record.contains (item.replace (":active-only", ":remote"))) {
+                    limits += item;
+                }
+            });
+            foreach (unowned var item in limits) {
+                kept.add (item);
+                changed = true;
             }
         }
 

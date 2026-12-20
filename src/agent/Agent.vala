@@ -74,7 +74,10 @@ namespace AppServices {
             try {
                 string text;
                 FileUtils.get_contents (path, out text);
-                return Manifest.parse (app_id, text);
+                var manifest = Manifest.parse (app_id, text);
+                // Services this computer can't run have no units to start
+                Platform.current (paths.os_release).assess (manifest);
+                return manifest;
             } catch (Error e) {
                 return null;
             }

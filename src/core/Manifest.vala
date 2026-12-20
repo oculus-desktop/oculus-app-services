@@ -22,8 +22,25 @@ namespace AppServices {
         public string[] talk = {};
         public string[] system_talk = {};
         public string[] policies = {};
+        /* The [Devices] blocks it may use */
+        public string[] devices = {};
+        /* A system service of the app whose sockets this one may use */
+        public string uses = "";
+        /* A person's service that reaches their sound server */
+        public bool session_audio = false;
+        /* Host folders of a system service, "/path:ro" or "/path:rw" */
+        public string[] paths = {};
+        public string[] capabilities = {};
         public string[] listen_stream = {};
         public string[] listen_datagram = {};
+        /* The oldest release it runs on, and what it needs from the image (Platform.vala) */
+        public string min_platform = "";
+        public string[] needs_libraries = {};
+        public string[] needs_programs = {};
+        /* Whether the app is of no use without it */
+        public bool required = true;
+        /* Whether this computer can run it; set by Platform.assess */
+        public bool available = true;
 
         public bool has_activation (string kind) {
             return kind in activation;
@@ -49,6 +66,8 @@ namespace AppServices {
         /* Language code to text, for whoever reads it later in their own language */
         public HashTable<string, string> translations = new HashTable<string, string> (str_hash, str_equal);
         public string auth = "auth_admin";
+        /* Only from a session at the computer, not over the network */
+        public bool active_only = false;
         public string[] actions = {};
     }
 
@@ -89,6 +108,19 @@ namespace AppServices {
             "CAP_SYS_ADMIN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_CHOWN", "CAP_SETUID",
             "CAP_SETGID", "CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE"
         };
+        public const string[] SERVICE_KEYS = {
+            "Type", "Activation", "Exec", "Home", "Network", "Talk", "SystemTalk", "Policies", "ListenStream",
+            "ListenDatagram", "ScheduleAuth", "Devices", "Uses", "Session", "Paths", "Capabilities", "MinPlatform",
+            "NeedsLibraries", "NeedsPrograms", "Required"
+        };
+        /* Where a system service may be given write access: data, and nothing that is later run or read to decide
+         * what may happen */
+        private const string[] WRITABLE = { "/var/lib/", "/var/opt/", "/var/cache/", "/var/log/", "/srv/" };
+        private const string[] NEVER_WRITABLE = {
+            "/var/lib/oculus", "/var/lib/flatpak", "/var/lib/selinux", "/var/lib/systemd", "/var/lib/polkit-1",
+            "/var/lib/AccountsService", "/var/lib/extensions", "/var/lib/confexts", "/var/lib/portables",
+            "/var/lib/containers", "/var/lib/machines", "/var/lib/sddm", "/var/lib/gdm", "/var/lib/lightdm"
+        };
         /* Programs that run whatever they are given, which would make a "declared command" mean anything */
         private const string[] RUNNERS = {
             "sh", "bash", "dash", "zsh", "fish", "csh", "tcsh", "ksh", "env", "xargs", "find", "awk", "gawk", "sed",
@@ -103,18 +135,27 @@ namespace AppServices {
         };
 
         public string app_id;
-        public string os_version = "";
         /* The app the signed policy names, so that one app's signed files are no use to another */
         private string signed_for = "";
         public GenericArray<Service> services = new GenericArray<Service> ();
         public GenericArray<TimerDefault> timers = new GenericArray<TimerDefault> ();
         public GenericArray<Policy> policies = new GenericArray<Policy> ();
         public GenericArray<Action> actions = new GenericArray<Action> ();
+        public GenericArray<DeviceSet> devices = new GenericArray<DeviceSet> ();
 
         public Service? service (string name) {
             foreach (unowned var s in services.data) {
                 if (s.name == name) {
                     return s;
+                }
+            }
+            return null;
+        }
+
+        public DeviceSet? device_set (string name) {
+            foreach (unowned var d in devices.data) {
+                if (d.name == name) {
+                    return d;
                 }
             }
             return null;
@@ -182,9 +223,8 @@ namespace AppServices {
                 foreach (unowned var group in file.get_groups ()) {
                     var parts = group.split (" ");
                     if (group == "Manifest") {
-                        check_keys (file, group, { "App", "OSVersion" });
+                        check_keys (file, group, { "App" });
                         manifest.signed_for = optional (file, group, "App");
-                        manifest.os_version = optional (file, group, "OSVersion");
                     } else if (parts.length != 2) {
                         throw new ManifestError.INVALID ("Unknown group [%s]", group);
                     } else if (parts[0] == "Service") {
@@ -193,6 +233,8 @@ namespace AppServices {
                         manifest.timers.add (read_timer (file, group, parts[1]));
                     } else if (parts[0] == "Policy") {
                         manifest.policies.add (read_policy (file, group, parts[1]));
+                    } else if (parts[0] == "Devices") {
+                        manifest.devices.add (read_devices (file, group, parts[1]));
                     } else if (parts[0] == "Action") {
                         manifest.actions.add (read_action (file, group, parts[1], app_id));
                     } else {
@@ -218,6 +260,32 @@ namespace AppServices {
                     if (policy (name) == null) {
                         throw new ManifestError.INVALID ("Service %s lists unknown policy %s", s.name, name);
                     }
+                }
+            }
+            foreach (unowned var s in services.data) {
+                foreach (unowned var name in s.devices) {
+                    if (device_set (name) == null) {
+                        throw new ManifestError.INVALID ("Service %s lists unknown devices %s", s.name, name);
+                    }
+                }
+                if (s.uses != "") {
+                    var used = service (s.uses);
+                    if (used == null || used == s || !s.system || !used.system || used.uses != ""
+                        || !used.has_activation ("persistent")) {
+                        throw new ManifestError.INVALID ("Service %s: Uses names another system service of the app, "
+                                                         + "which is persistent and uses none", s.name);
+                    }
+                }
+                if (s.uses == "" && !is_used (s)) {
+                    foreach (unowned var argument in s.exec) {
+                        if (argument.contains ("{runtime}")) {
+                            throw new ManifestError.INVALID ("Service %s: {runtime} goes with Uses", s.name);
+                        }
+                    }
+                }
+                // Another program of the person's would have the access too, were it theirs
+                if (s.devices.length > 0 && !s.system) {
+                    throw new ManifestError.INVALID ("Service %s: only a system service has devices", s.name);
                 }
             }
             foreach (unowned var p in policies.data) {
@@ -248,9 +316,7 @@ namespace AppServices {
         private static Service read_service (KeyFile file, string group, string name)
             throws ManifestError, KeyFileError {
             check_name (name);
-            check_keys (file, group, { "Type", "Activation", "Exec", "Home", "Network", "Talk", "SystemTalk",
-                                       "Policies", "ListenStream", "ListenDatagram",
-                                       "ScheduleAuth" });
+            check_keys (file, group, SERVICE_KEYS);
             var s = new Service () { name = name };
             var type = file.get_string (group, "Type");
             if (type != "user" && type != "system") {
@@ -272,7 +338,8 @@ namespace AppServices {
             }
             check_program (s.exec[0]);
             for (var i = 1; i < s.exec.length; i++) {
-                if (s.exec[i] != "{schedule}" && !Regex.match_simple ("^[A-Za-z0-9_=./-]{1,64}$", s.exec[i])) {
+                var plain = s.exec[i].replace ("{runtime}", "r").replace ("{state}", "s");
+                if (s.exec[i] != "{schedule}" && !Regex.match_simple ("^[A-Za-z0-9_=:./-]{1,64}$", plain)) {
                     throw new ManifestError.INVALID ("[%s] bad argument %s", group, s.exec[i]);
                 }
             }
@@ -301,6 +368,8 @@ namespace AppServices {
                 throw new ManifestError.INVALID ("[%s] ScheduleAuth is for a system service on a timer", group);
             }
             s.policies = list (file, group, "Policies");
+            s.devices = list (file, group, "Devices");
+            read_host_access (file, group, s);
             s.listen_stream = list (file, group, "ListenStream");
             s.listen_datagram = list (file, group, "ListenDatagram");
             var sockets = s.listen_stream.length + s.listen_datagram.length;
@@ -325,7 +394,117 @@ namespace AppServices {
                     }
                 }
             }
+            read_requirements (file, group, s);
             return s;
+        }
+
+        private static void read_host_access (KeyFile file, string group, Service s)
+            throws ManifestError, KeyFileError {
+            s.uses = optional (file, group, "Uses");
+            var session = optional (file, group, "Session");
+            if (session != "" && (session != "audio" || s.system)) {
+                throw new ManifestError.INVALID ("[%s] Session=audio is for a user service", group);
+            }
+            s.session_audio = session != "";
+            s.paths = list (file, group, "Paths");
+            s.capabilities = list (file, group, "Capabilities");
+            if (!s.system && s.paths.length + s.capabilities.length > 0) {
+                throw new ManifestError.INVALID ("[%s] Paths and Capabilities are for a system service", group);
+            }
+            foreach (unowned var cap in s.capabilities) {
+                if (!(cap in CAPABILITIES)) {
+                    throw new ManifestError.INVALID ("[%s] capability %s is not available", group, cap);
+                }
+            }
+            foreach (unowned var entry in s.paths) {
+                if (!is_allowed_path (entry)) {
+                    throw new ManifestError.INVALID ("[%s] %s may not be given to a service", group, entry);
+                }
+            }
+        }
+
+        private static bool is_allowed_path (string entry) {
+            if (!Regex.match_simple ("^(/[A-Za-z0-9_@+.-]+)+:(ro|rw)$", entry)) {
+                return false;
+            }
+            var path = entry.substring (0, entry.length - 3);
+            foreach (unowned var part in path.substring (1).split ("/")) {
+                if (part == "." || part == "..") {
+                    return false;
+                }
+            }
+            if (entry.has_suffix (":rw")) {
+                var allowed = false;
+                foreach (unowned var prefix in WRITABLE) {
+                    allowed = allowed || path.has_prefix (prefix);
+                }
+                foreach (unowned var prefix in NEVER_WRITABLE) {
+                    allowed = allowed && !path.has_prefix (prefix);
+                }
+                return allowed;
+            }
+            // Its own view of these stays; people's folders are no system service's
+            foreach (unowned var root in new string[] { "/proc", "/sys", "/dev", "/run", "/var/run", "/home",
+                                                        "/var/home", "/root", "/var/roothome" }) {
+                if (path == root || path.has_prefix (root + "/")) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /* Whether another service of the app uses this one's sockets */
+        public bool is_used (Service service) {
+            foreach (unowned var s in services.data) {
+                if (s.uses == service.name) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static void read_requirements (KeyFile file, string group, Service s)
+            throws ManifestError, KeyFileError {
+            s.min_platform = optional (file, group, "MinPlatform");
+            if (s.min_platform != "" && !Regex.match_simple ("^[0-9]{1,4}(\\.[0-9]{1,4}){0,2}$", s.min_platform)) {
+                throw new ManifestError.INVALID ("[%s] MinPlatform is a release, such as 27.0", group);
+            }
+            s.needs_libraries = list (file, group, "NeedsLibraries");
+            foreach (unowned var soname in s.needs_libraries) {
+                if (!Regex.match_simple ("^[A-Za-z0-9_+-][A-Za-z0-9_+.-]{0,80}\\.so(\\.[0-9]+)*$", soname)) {
+                    throw new ManifestError.INVALID ("[%s] %s is not a library's name", group, soname);
+                }
+            }
+            s.needs_programs = list (file, group, "NeedsPrograms");
+            foreach (unowned var program in s.needs_programs) {
+                if (!is_host_program (program)) {
+                    throw new ManifestError.INVALID ("[%s] %s is not a program in /usr/bin or /usr/sbin", group,
+                                                     program);
+                }
+            }
+            s.required = boolean (file, group, "Required", true);
+        }
+
+        private static bool is_host_program (string path) {
+            var base_name = Path.get_basename (path);
+            return path == "/usr/bin/" + base_name || path == "/usr/sbin/" + base_name;
+        }
+
+        /* The host programs `service` cannot do without: those it names, and those its actions run */
+        public string[] programs_needed (Service service) {
+            var found = new GenericSet<string> (str_hash, str_equal);
+            string[] result = {};
+            foreach (unowned var program in service.needs_programs) {
+                if (found.add (program)) {
+                    result += program;
+                }
+            }
+            foreach (unowned var a in actions.data) {
+                if (a.command.length > 0 && policy_allowing (service, a.name) != null && found.add (a.command[0])) {
+                    result += a.command[0];
+                }
+            }
+            return result;
         }
 
         private static TimerDefault read_timer (KeyFile file, string group, string name)
@@ -352,20 +531,18 @@ namespace AppServices {
             return t;
         }
 
-        private static Policy read_policy (KeyFile file, string group, string name)
+        private static void read_description (KeyFile file, string group, out string raw, out string localized,
+                                              HashTable<string, string> translations)
             throws ManifestError, KeyFileError {
-            check_name (name);
-            check_keys (file, group, { "Description", "Auth", "Actions" });
-            var p = new Policy () { name = name };
-            p.description_raw = file.get_string (group, "Description").strip ();
-            p.description = file.get_locale_string (group, "Description").strip ();
+            raw = file.get_string (group, "Description").strip ();
+            localized = file.get_locale_string (group, "Description").strip ();
             foreach (unowned var key in file.get_keys (group)) {
                 if (key.has_prefix ("Description[") && key.has_suffix ("]")) {
-                    p.translations[key.substring (12, key.length - 13)] = file.get_string (group, key).strip ();
+                    translations[key.substring (12, key.length - 13)] = file.get_string (group, key).strip ();
                 }
             }
-            string[] texts = { p.description_raw, p.description };
-            foreach (unowned var text in p.translations.get_values ()) {
+            string[] texts = { raw, localized };
+            foreach (unowned var text in translations.get_values ()) {
                 texts += text;
             }
             foreach (unowned var text in texts) {
@@ -374,14 +551,55 @@ namespace AppServices {
                                                      group);
                 }
             }
+        }
+
+        private static DeviceSet read_devices (KeyFile file, string group, string name)
+            throws ManifestError, KeyFileError {
+            check_name (name);
+            check_keys (file, group, { "Description", "Hid", "Usb", "Buses" });
+            var d = new DeviceSet () { name = name };
+            string localized;
+            read_description (file, group, out d.description_raw, out localized, d.translations);
+            d.hid = list (file, group, "Hid");
+            d.usb = list (file, group, "Usb");
+            d.buses = list (file, group, "Buses");
+            if (d.hid.length + d.usb.length + d.buses.length == 0) {
+                throw new ManifestError.INVALID ("[%s] names no devices", group);
+            }
+            if (d.hid.length + d.usb.length > 2048) {
+                throw new ManifestError.INVALID ("[%s] lists too many devices", group);
+            }
+            // Every ID in full: there is no wildcard, and no bus, vendor or product 0 to stand for one
+            foreach (unowned var id in d.hid) {
+                check_device_id (group, id, "^([0-9a-f]{4}:)?[0-9a-f]{4}:[0-9a-f]{4}$");
+            }
+            foreach (unowned var id in d.usb) {
+                check_device_id (group, id, "^[0-9a-f]{4}:[0-9a-f]{4}$");
+            }
+            foreach (unowned var bus in d.buses) {
+                check_name (bus);
+            }
+            return d;
+        }
+
+        private static void check_device_id (string group, string id, string pattern) throws ManifestError {
+            if (!Regex.match_simple (pattern, id) || "0000" in id.split (":")) {
+                throw new ManifestError.INVALID ("[%s] bad device %s: IDs are four lower case hex digits", group, id);
+            }
+        }
+
+        private static Policy read_policy (KeyFile file, string group, string name)
+            throws ManifestError, KeyFileError {
+            check_name (name);
+            check_keys (file, group, { "Description", "Auth", "Actions", "Active" });
+            var p = new Policy () { name = name };
+            read_description (file, group, out p.description_raw, out p.description, p.translations);
             p.auth = file.get_string (group, "Auth");
             if (!(p.auth in AUTHS)) {
                 throw new ManifestError.INVALID ("[%s] unknown Auth %s", group, p.auth);
             }
+            p.active_only = boolean (file, group, "Active", false);
             p.actions = list (file, group, "Actions");
-            if (p.actions.length == 0) {
-                throw new ManifestError.INVALID ("[%s] has no Actions", group);
-            }
             return p;
         }
 

@@ -88,6 +88,46 @@ namespace AppServices {
             return allowed;
         }
 
+        /* Whether `on_behalf`, a bus name, is the app of the calling system service: its account. */
+        private async uint app_caller (AppServices.Service service, Manifest manifest, string on_behalf)
+            throws Error {
+            var behalf_pid = yield pid_of (on_behalf);
+            var info = "/proc/%u/root/.flatpak-info".printf (behalf_pid);
+            var key = new KeyFile ();
+            key.load_from_file (info, KeyFileFlags.NONE);
+            if (!service.system || key.get_string ("Application", "name") != manifest.app_id) {
+                throw new ServiceError.NOT_ALLOWED ("Not this app's caller");
+            }
+            return yield uid_of (on_behalf);
+        }
+
+        /* Approval and polkit, for `subject` doing what `policy` guards */
+        private async void allow (Manifest manifest, Policy policy, string subject, uint uid) throws Error {
+            var access = Access.of (manifest);
+            if (manager.approvals.missing_machine (manifest.app_id, access).length > 0
+                || (uid >= 1000 && manager.approvals.missing_personal (manifest.app_id, uid, access).length > 0)) {
+                throw new ServiceError.NOT_ALLOWED ("Not approved");
+            }
+            var allowed = yield authorized (subject, "%s.%s".printf (manifest.app_id, policy.name));
+            if (!allowed) {
+                throw new ServiceError.NOT_ALLOWED ("Not authorized");
+            }
+        }
+
+        /* For a system service that does something itself at the request of its app: whether `on_behalf` is the app,
+         * its account approved it, and `policy_name` lets it. Returns the account. */
+        public async uint check_caller (string on_behalf, string policy_name, BusName sender) throws Error {
+            Manifest manifest;
+            var service = yield caller_service (sender, out manifest);
+            var policy = policy_name in service.policies ? manifest.policy (policy_name) : null;
+            if (policy == null) {
+                throw new ServiceError.NOT_ALLOWED ("%s has no policy %s", service.name, policy_name);
+            }
+            var uid = yield app_caller (service, manifest, on_behalf);
+            yield allow (manifest, policy, on_behalf, uid);
+            return uid;
+        }
+
         /* Runs one of the calling service's actions. `on_behalf` is for a system service: the bus name of the app
          * that asked it, which is checked here and is who polkit asks. */
         public async void run_action (string action_name, HashTable<string, string> parameters, string on_behalf,
@@ -103,26 +143,10 @@ namespace AppServices {
             var subject = (string) sender;
             var uid = yield uid_of (sender);
             if (on_behalf != "") {
-                var behalf_pid = yield pid_of (on_behalf);
-                var info = "/proc/%u/root/.flatpak-info".printf (behalf_pid);
-                var key = new KeyFile ();
-                key.load_from_file (info, KeyFileFlags.NONE);
-                if (!service.system || key.get_string ("Application", "name") != manifest.app_id) {
-                    throw new ServiceError.NOT_ALLOWED ("Not this app's caller");
-                }
+                uid = yield app_caller (service, manifest, on_behalf);
                 subject = on_behalf;
-                uid = yield uid_of (on_behalf);
             }
-
-            var access = Access.of (manifest);
-            if (manager.approvals.missing_machine (manifest.app_id, access).length > 0
-                || (uid >= 1000 && manager.approvals.missing_personal (manifest.app_id, uid, access).length > 0)) {
-                throw new ServiceError.NOT_ALLOWED ("Not approved");
-            }
-            var allowed = yield authorized (subject, "%s.%s".printf (manifest.app_id, policy.name));
-            if (!allowed) {
-                throw new ServiceError.NOT_ALLOWED ("Not authorized");
-            }
+            yield allow (manifest, policy, subject, uid);
 
             var context = Runner.caller (manager.paths, manifest.app_id, uid);
             if (action.when == "boot") {
@@ -291,6 +315,12 @@ namespace AppServices {
             var uid = yield uid_of (sender);
             var manifest = Manifest.parse (app_id, policy);
             var access = Access.of (manifest);
+            // What this computer can't run is not put on it, however it was asked for
+            var lacking = Platform.current (manager.paths.os_release).assess (manifest);
+            if (lacking.length > 0) {
+                throw new ServiceError.FAILED ("%s can't be installed: this computer doesn't have %s", app_id,
+                                               string.joinv (", ", lacking));
+            }
             // Flatpak installing for one person runs as them
             if (uid != 0) {
                 throw new ServiceError.FAILED ("%s installs services, so it has to be installed for everyone, "

@@ -17,6 +17,8 @@ install_data('com.oculusdesktop.AppServices.conf', 'oculus-app-services-director
              install_dir: datadir / 'dbus-1' / 'system.d')
 install_data('oculus-app-services-session.conf', install_dir: datadir / 'dbus-1' / 'session.d')
 install_data('com.oculusdesktop.appservices.policy', install_dir: datadir / 'polkit-1' / 'actions')
+# Buses an app may name in [Devices]
+install_data('smbus.ini', install_dir: datadir / 'oculus-app-services' / 'devices.d')
 # The public half of the key flatpak-remote signs services with. Without it, nothing is installed.
 fs = import('fs')
 if fs.exists('keys' / 'oculus-services.gpg')

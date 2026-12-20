@@ -23,6 +23,30 @@ what a person approves, and Software and the parent's request list it.
 Root actions run in the SELinux domain of `data/oculus-action.cil`, which the image loads: they can't have anything
 else started with more than they hold.
 
+## What a service may have
+
+Everything is declared in the policy, shown before approval, and refused if unknown.
+
+| Key | Gives | Limits |
+|---|---|---|
+| `Devices=` | the hardware of a `[Devices x]` block: `Description`, `Hid=` (`vendor:product` or `bus:vendor:product`), `Usb=`, `Buses=` (named in `devices.d`) | system services; full IDs only; never security keys or smart cards. `Usb=` skips devices with a HID interface: list those under `Hid=` |
+| `Session=audio` | the person's PipeWire socket | user services |
+| `Paths=/x:ro;/y:rw;` | host folders | system services; writing only below `/var/lib`, `/var/opt`, `/var/cache`, `/var/log`, `/srv` |
+| `Capabilities=` | the capabilities actions can list | system services |
+| `Uses=other` | the sockets of another system service of the app, in `{runtime}` | `other` is persistent and uses none |
+
+`Exec=` may hold `{runtime}` and `{state}`. A policy with `Active=yes` is only for someone at the computer. A system
+service asks `CheckCaller` whether whoever called it is its app, approved and allowed. Services with `Paths=` or
+`Capabilities=` run in the same SELinux domain as root actions.
+
+`MinPlatform=`, `NeedsLibraries=`, `NeedsPrograms=` and `Required=` say what a service needs from the computer. An app
+whose required services can't run there is refused; an optional one is left out. They are not part of the approval.
+`OSVersion=` is gone.
+
+Each release says what it has: `oculus-app-access provides`, run as the image is built. Signing holds an app against
+that list, and before the computer upgrades, `oculus-app-access upgrade-check` holds the installed apps against the
+list of the release to come (os-image's `oculus-upgrade-check`). An upgrade that would stop one of them waits.
+
 ```bash
 meson setup build
 ninja -C build

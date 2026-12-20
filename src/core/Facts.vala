@@ -71,15 +71,25 @@ namespace AppServices {
             builder.begin_object ();
             builder.set_member_name ("description").add_string_value (p.description_raw);
             builder.set_member_name ("auth").add_string_value (p.auth);
-            if (p.translations.length > 0) {
-                var languages = new GenericArray<string> ();
-                p.translations.foreach ((language, text) => languages.add (language));
-                languages.sort (strcmp);
-                builder.set_member_name ("translations").begin_object ();
-                foreach (unowned var language in languages.data) {
-                    builder.set_member_name (language).add_string_value (p.translations[language]);
+            builder.set_member_name ("active-only").add_boolean_value (p.active_only);
+            add_translations (builder, p.translations);
+            builder.end_object ();
+        }
+        builder.end_array ();
+
+        builder.set_member_name ("devices").begin_array ();
+        foreach (unowned var d in manifest.devices.data) {
+            builder.begin_object ();
+            builder.set_member_name ("name").add_string_value (d.name);
+            builder.set_member_name ("description").add_string_value (d.description_raw);
+            add_translations (builder, d.translations);
+            foreach (var entry in new string[] { "hid", "usb", "buses" }) {
+                builder.set_member_name (entry).begin_array ();
+                string[] items = entry == "hid" ? d.hid : (entry == "usb" ? d.usb : d.buses);
+                foreach (unowned var item in items) {
+                    builder.add_string_value (item);
                 }
-                builder.end_object ();
+                builder.end_array ();
             }
             builder.end_object ();
         }
@@ -111,10 +121,46 @@ namespace AppServices {
                 }
                 builder.end_array ();
             }
+            builder.set_member_name ("uses").add_string_value (s.uses);
+            builder.set_member_name ("session-audio").add_boolean_value (s.session_audio);
+            foreach (var entry in new string[] { "devices", "paths", "capabilities" }) {
+                builder.set_member_name (entry).begin_array ();
+                string[] items = entry == "devices" ? s.devices : (entry == "paths" ? s.paths : s.capabilities);
+                foreach (unowned var item in items) {
+                    builder.add_string_value (item);
+                }
+                builder.end_array ();
+            }
+            builder.set_member_name ("required").add_boolean_value (s.required);
+            builder.set_member_name ("min-platform").add_string_value (s.min_platform);
+            builder.set_member_name ("needs-libraries").begin_array ();
+            foreach (unowned var item in s.needs_libraries) {
+                builder.add_string_value (item);
+            }
+            builder.end_array ();
+            builder.set_member_name ("needs-programs").begin_array ();
+            foreach (unowned var item in manifest.programs_needed (s)) {
+                builder.add_string_value (item);
+            }
+            builder.end_array ();
             builder.end_object ();
         }
         builder.end_array ().end_object ();
         return Json.to_string (builder.get_root (), false);
+    }
+
+    private void add_translations (Json.Builder builder, HashTable<string, string> translations) {
+        if (translations.length == 0) {
+            return;
+        }
+        var languages = new GenericArray<string> ();
+        translations.foreach ((language, text) => languages.add (language));
+        languages.sort (strcmp);
+        builder.set_member_name ("translations").begin_object ();
+        foreach (unowned var language in languages.data) {
+            builder.set_member_name (language).add_string_value (translations[language]);
+        }
+        builder.end_object ();
     }
 
     private bool any (GenericSet<string> set, string prefix, string suffix = "") {
@@ -161,6 +207,13 @@ namespace AppServices {
             var changed = mark (approved, missing, prefixes);
             if (changed != "") {
                 policies.get_object_element (i).set_string_member ("changed", changed);
+            }
+        }
+        var devices = object.get_array_member ("devices");
+        for (var i = 0; i < manifest.devices.length; i++) {
+            var changed = mark (approved, missing, { "devices:%s:".printf (manifest.devices[i].name) });
+            if (changed != "") {
+                devices.get_object_element (i).set_string_member ("changed", changed);
             }
         }
         var services = object.get_array_member ("services");

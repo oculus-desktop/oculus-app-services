@@ -218,7 +218,7 @@ namespace AppServices {
             yield replace_files (app_id, generator.output);
 
             foreach (unowned var s in manifest.services.data) {
-                if (!s.system) {
+                if (!s.system || !s.available) {
                     continue;
                 }
                 var name = generator.unit_name (s);
@@ -275,6 +275,9 @@ namespace AppServices {
             }
             var record = new StringBuilder ();
             var changed = false;
+            // Device rules that are changing, and the groups they gave nodes to
+            var rules_changed = false;
+            var groups = new GenericSet<string> (str_hash, str_equal);
             foreach (unowned var path in files.get_keys ()) {
                 record.append (path).append_c ('\n');
                 old.remove (path);
@@ -283,6 +286,12 @@ namespace AppServices {
                     FileUtils.get_contents (path, out present);
                 }
                 if (present != files[path]) {
+                    if (path.has_prefix (layout.udev_rules + "/")) {
+                        rules_changed = true;
+                        if (present != null) {
+                            rule_groups (present, groups);
+                        }
+                    }
                     DirUtils.create_with_parents (Path.get_dirname (path), 0755);
                     FileUtils.set_contents_full (path, files[path], -1, FileSetContentsFlags.CONSISTENT, 0644);
                     changed = true;
@@ -297,6 +306,12 @@ namespace AppServices {
                     || name.has_suffix (".socket")) {
                     yield run ({ "systemctl", "disable", "--now", name }, out output);
                 }
+                if (path.has_prefix (layout.udev_rules + "/") && FileUtils.test (path, FileTest.EXISTS)) {
+                    string text;
+                    FileUtils.get_contents (path, out text);
+                    rule_groups (text, groups);
+                    rules_changed = true;
+                }
                 FileUtils.unlink (path);
                 changed = true;
             }
@@ -304,6 +319,67 @@ namespace AppServices {
             FileUtils.set_contents (record_path (app_id), record.str);
             if (changed) {
                 yield reload ();
+            }
+            if (rules_changed) {
+                yield apply_devices (files, groups);
+            }
+        }
+
+        private static void rule_groups (string rules, GenericSet<string> groups) {
+            foreach (unowned var line in rules.split ("\n")) {
+                var at = line.index_of ("g:oas-dev-");
+                if (at >= 0) {
+                    groups.add (line.substring (at + 2, 16));
+                }
+            }
+        }
+
+        /* Takes back what the old rules gave, then has udev give what the new ones do. udev never removes an ACL
+         * entry itself. */
+        private async void apply_devices (HashTable<string, string> files, GenericSet<string> groups) throws Error {
+            string output;
+            var nodes = new GenericArray<string> ();
+            device_nodes ("/dev", nodes);
+            string[] remove = {};
+            groups.foreach ((group) => remove += group);
+            foreach (unowned var group in remove) {
+                foreach (unowned var node in nodes.data) {
+                    yield run ({ "setfacl", "-x", "g:" + group, node }, out output);
+                }
+            }
+            foreach (unowned var path in files.get_keys ()) {
+                if (path.has_prefix (layout.modules_load + "/")) {
+                    foreach (unowned var module in files[path].split ("\n")) {
+                        if (module != "") {
+                            yield run ({ "modprobe", module }, out output);
+                        }
+                    }
+                }
+            }
+            yield must_run ({ "udevadm", "control", "--reload" });
+            yield must_run ({ "udevadm", "trigger", "--action=change", "--subsystem-match=hidraw",
+                              "--subsystem-match=usb", "--subsystem-match=i2c-dev" });
+            // The services started next open these
+            yield run ({ "udevadm", "settle", "--timeout=30" }, out output);
+        }
+
+        private static void device_nodes (string directory, GenericArray<string> nodes) {
+            try {
+                var dir = Dir.open (directory);
+                string? name;
+                while ((name = dir.read_name ()) != null) {
+                    var path = Path.build_filename (directory, name);
+                    if (directory == "/dev" && (name.has_prefix ("hidraw") || name.has_prefix ("i2c-"))
+                        || directory.has_prefix ("/dev/bus/usb/")) {
+                        nodes.add (path);
+                    } else if (directory == "/dev" && name == "bus") {
+                        device_nodes ("/dev/bus/usb", nodes);
+                    } else if (directory == "/dev/bus/usb") {
+                        device_nodes (path, nodes);
+                    }
+                }
+            } catch (FileError e) {
+                debug ("%s", e.message);
             }
         }
 

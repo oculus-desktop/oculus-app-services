@@ -6,6 +6,9 @@
 /* For the build that signs apps, so that it checks a policy with the same parser the host uses:
  *   oculus-app-access facts <app-id> <app files>       the access, as JSON
  *   oculus-app-access programs <app-id> <app files>    every program the signature has to cover
+ * for the image build, and for the check made before the computer upgrades:
+ *   oculus-app-access provides [<root>]                what this release has for apps' services
+ *   oculus-app-access upgrade-check [<apps>]           the installed apps a release (its list on stdin) can't run
  * and for a person whose install or update Flatpak held back:
  *   oculus-app-access approve <app-id>                 show what the app asks for, then allow it */
 const string NAME = "com.oculusdesktop.AppServices";
@@ -35,6 +38,16 @@ void describe (Json.Object facts) {
     foreach (var node in facts.get_array_member ("policies").get_elements ()) {
         print ("  - %s\n", description (node.get_object ()));
     }
+    foreach (var node in facts.get_array_member ("devices").get_elements ()) {
+        var devices = node.get_object ();
+        print ("  ! Uses hardware: %s\n", description (devices));
+        if (devices.get_array_member ("hid").get_length () > 0) {
+            print ("    It can read what a listed keyboard or mouse sends, including what you type.\n");
+        }
+        foreach (var bus in devices.get_array_member ("buses").get_elements ()) {
+            print ("    All of the %s bus, not only the devices meant.\n", bus.get_string ());
+        }
+    }
     foreach (var node in facts.get_array_member ("services").get_elements ()) {
         var service = node.get_object ();
         string[] when = {};
@@ -44,6 +57,17 @@ void describe (Json.Object facts) {
         print ("  - Background service %s (%s), started by: %s%s\n", service.get_string_member ("name"),
                service.get_boolean_member ("system") ? "its own account" : "as you", string.joinv (", ", when),
                service.get_boolean_member ("network") ? ", with network access" : "");
+        if (service.get_boolean_member ("session-audio")) {
+            print ("    It can play sound and listen to your microphones.\n");
+        }
+        foreach (var path in service.get_array_member ("paths").get_elements ()) {
+            var entry = path.get_string ();
+            print ("  ! %s %s\n", entry.has_suffix (":rw") ? "Changes files in" : "Reads",
+                   entry.substring (0, entry.length - 3));
+        }
+        foreach (var cap in service.get_array_member ("capabilities").get_elements ()) {
+            print ("  ! Has the administrator power %s\n", cap.get_string ());
+        }
     }
 }
 
@@ -76,8 +100,45 @@ int approve (string app_id) throws Error {
     return 0;
 }
 
+int provides (string root) throws Error {
+    var platform = AppServices.Platform.current (Path.build_filename (root, "usr/lib/os-release"), root);
+    print ("%s", platform.list ());
+    return 0;
+}
+
+/* 0 when every installed app would still run, 1 with the ones that wouldn't, 2 when that can't be told */
+int upgrade_check (string apps) {
+    try {
+        var text = new StringBuilder ();
+        var buffer = new uint8[65536];
+        size_t length;
+        while ((length = stdin.read (buffer)) > 0) {
+            text.append_len ((string) buffer, (ssize_t) length);
+        }
+        var blockers = AppServices.Platform.from_list (text.str).blockers (apps);
+        foreach (unowned var line in blockers) {
+            print ("%s\n", line);
+        }
+        return blockers.length > 0 ? 1 : 0;
+    } catch (Error e) {
+        printerr ("%s\n", e.message);
+        return 2;
+    }
+}
+
 int main (string[] args) {
     Intl.setlocale (LocaleCategory.ALL, "");
+    if ((args.length == 2 || args.length == 3) && args[1] == "provides") {
+        try {
+            return provides (args.length == 3 ? args[2] : "/");
+        } catch (Error e) {
+            printerr ("%s\n", e.message);
+            return 1;
+        }
+    }
+    if ((args.length == 2 || args.length == 3) && args[1] == "upgrade-check") {
+        return upgrade_check (args.length == 3 ? args[2] : "/var/lib/oculus-services/apps");
+    }
     if (args.length == 3 && args[1] == "approve") {
         try {
             return approve (args[2]);
@@ -88,7 +149,8 @@ int main (string[] args) {
         }
     }
     if (args.length != 4 || (args[1] != "facts" && args[1] != "programs")) {
-        printerr ("usage: %s facts|programs <app-id> <app files>\n       %s approve <app-id>\n", args[0], args[0]);
+        printerr ("usage: %s facts|programs <app-id> <app files>\n       %s approve <app-id>\n"
+                  + "       %s provides [<root>]\n       %s upgrade-check [<apps>]\n", args[0], args[0], args[0], args[0]);
         return 2;
     }
     try {

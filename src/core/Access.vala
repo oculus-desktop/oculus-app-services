@@ -9,6 +9,9 @@
  * "machine" grants (root actions, system services) are approved once by an administrator; "personal" grants (what runs
  * as the user) by each user themselves. */
 namespace AppServices {
+    private const string ACTIVE_ONLY = ":active-only";
+    private const string REMOTE = ":remote";
+
     public class Access : Object {
         public GenericSet<string> machine = new GenericSet<string> (str_hash, str_equal);
         public GenericSet<string> personal = new GenericSet<string> (str_hash, str_equal);
@@ -60,6 +63,40 @@ namespace AppServices {
                 foreach (unowned var name in s.policies) {
                     set.add ("%s:policy:%s".printf (id, name));
                 }
+                foreach (unowned var name in s.devices) {
+                    set.add ("%s:devices:%s".printf (id, name));
+                }
+                if (s.uses != "") {
+                    set.add ("%s:uses:%s".printf (id, s.uses));
+                }
+                if (s.session_audio) {
+                    set.add (id + ":session:audio");
+                }
+                foreach (unowned var entry in s.paths) {
+                    var path = entry.substring (0, entry.length - 3);
+                    set.add ("%s:path:%s:ro".printf (id, path));
+                    if (entry.has_suffix (":rw")) {
+                        set.add ("%s:path:%s:rw".printf (id, path));
+                    }
+                }
+                foreach (unowned var cap in s.capabilities) {
+                    set.add ("%s:capability:%s".printf (id, cap));
+                }
+            }
+
+            // By kind and bus, not by ID: a longer list of the same kind of device is no new question
+            foreach (unowned var d in manifest.devices.data) {
+                var id = "devices:" + d.name;
+                access.machine.add ("%s:description:%s".printf (id, d.description_raw));
+                if (d.hid.length > 0) {
+                    access.machine.add (id + ":hid");
+                }
+                if (d.usb.length > 0) {
+                    access.machine.add (id + ":usb");
+                }
+                foreach (unowned var bus in d.buses) {
+                    access.machine.add ("%s:bus:%s".printf (id, bus));
+                }
             }
 
             foreach (unowned var p in manifest.policies.data) {
@@ -70,6 +107,8 @@ namespace AppServices {
                 unowned var set = root ? access.machine : access.personal;
                 var id = "policy:" + p.name;
                 set.add ("%s:description:%s".printf (id, p.description_raw));
+                // A restriction: see `beyond`
+                set.add (id + (p.active_only ? ACTIVE_ONLY : REMOTE));
                 // Weaker authentication holds every grant a stronger one does, and more
                 for (var level = 0; level < Manifest.AUTHS.length; level++) {
                     set.add ("%s:auth:%s".printf (id, Manifest.AUTHS[level]));
@@ -144,6 +183,16 @@ namespace AppServices {
         public static string[] beyond (GenericSet<string> wanted, GenericSet<string> approved) {
             string[] result = {};
             foreach (unowned var item in sorted (wanted)) {
+                if (item.has_suffix (ACTIVE_ONLY)) {
+                    // Asks for less
+                    continue;
+                }
+                // Use over the network only counts against an approval that ruled it out, so that approvals given
+                // before there was such a limit stay good
+                if (item.has_suffix (REMOTE)
+                    && !approved.contains (item.substring (0, item.length - REMOTE.length) + ACTIVE_ONLY)) {
+                    continue;
+                }
                 if (!approved.contains (item)) {
                     result += item;
                 }

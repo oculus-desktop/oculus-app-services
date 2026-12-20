@@ -99,8 +99,9 @@ namespace AppServices {
                 // systemd may only run what is labelled as a program
                 yield must_run ({ "chcon", "-t", "bin_t", Path.build_filename (staging, program) });
             }
-            if (manifest.os_version != "" && manifest.os_version != os_version (paths)) {
-                throw new BundleError.UNTRUSTED ("Built for Oculus Desktop %s", manifest.os_version);
+            var missing = Platform.current (paths.os_release).assess (manifest);
+            if (missing.length > 0) {
+                throw new BundleError.UNTRUSTED ("This computer doesn't have %s", string.joinv (", ", missing));
             }
 
             if (FileUtils.test (target, FileTest.EXISTS)) {
@@ -116,17 +117,6 @@ namespace AppServices {
             var copy = new uint8[data.length + 1];
             Memory.copy (copy, data, data.length);
             return copy;
-        }
-
-        private string os_version (Paths paths) throws Error {
-            string text;
-            FileUtils.get_contents (paths.os_release, out text);
-            foreach (unowned var line in text.split ("\n")) {
-                if (line.has_prefix ("VERSION_ID=")) {
-                    return line.substring (11).replace ("\"", "");
-                }
-            }
-            return "";
         }
     }
 }

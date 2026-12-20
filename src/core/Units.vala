@@ -15,6 +15,10 @@ namespace AppServices {
         public string polkit_actions = "/etc/polkit-1/actions";
         public string polkit_rules = "/etc/polkit-1/rules.d";
         public string sysusers = "/etc/sysusers.d";
+        public string udev_rules = "/etc/udev/rules.d";
+        public string modules_load = "/etc/modules-load.d";
+        /* The buses the OS names */
+        public string buses = "/usr/share/oculus-app-services/devices.d";
         public string approvals = "/var/lib/oculus-services/approvals";
         public string libexec = "/usr/libexec/oculus-app-services";
     }
@@ -49,6 +53,9 @@ namespace AppServices {
 
         public void generate () {
             foreach (unowned var s in manifest.services.data) {
+                if (!s.available) {
+                    continue;
+                }
                 if (s.system) {
                     output[Path.build_filename (layout.sysusers, unit_name (s) + ".conf")] =
                         "u %s - \"%s %s\" /nonexistent\n".printf (account (s), manifest.app_id, s.name);
@@ -61,6 +68,138 @@ namespace AppServices {
                 }
             }
             polkit ();
+            devices ();
+        }
+
+        /* Rules, groups and modules for the blocks that services here use */
+        private void devices () {
+            shared_groups ();
+            var rules = new StringBuilder ();
+            var groups = new StringBuilder ();
+            var modules = new StringBuilder ();
+            var loaded = new GenericSet<string> (str_hash, str_equal);
+            foreach (unowned var d in manifest.devices.data) {
+                var used = false;
+                foreach (unowned var s in manifest.services.data) {
+                    used = used || (s.available && d.name in s.devices);
+                }
+                if (!used) {
+                    continue;
+                }
+                rules.append (device_rules (manifest.app_id, d, layout.buses));
+                groups.append_printf ("g %s -\n", device_group (manifest.app_id, d.name));
+                foreach (unowned var name in d.buses) {
+                    var bus = NamedBus.load (layout.buses, name);
+                    if (bus != null && bus.module != "" && loaded.add (bus.module)) {
+                        modules.append_printf ("%s\n", bus.module);
+                    }
+                }
+            }
+            if (rules.len == 0) {
+                return;
+            }
+            var file = "70-oas-%s".printf (manifest.app_id);
+            output[Path.build_filename (layout.udev_rules, file + ".rules")] = rules.str;
+            output[Path.build_filename (layout.sysusers, "oas-devices-%s.conf".printf (manifest.app_id))] = groups.str;
+            if (modules.len > 0) {
+                output[Path.build_filename (layout.modules_load, file + ".conf")] = modules.str;
+            }
+        }
+
+        private void shared_groups () {
+            var lines = new StringBuilder ();
+            foreach (unowned var s in manifest.services.data) {
+                if (s.available && manifest.is_used (s)) {
+                    lines.append_printf ("g %s -\n", shared_group (s.name));
+                }
+            }
+            if (lines.len > 0) {
+                output[Path.build_filename (layout.sysusers, "oas-shared-%s.conf".printf (manifest.app_id))] =
+                    lines.str;
+            }
+        }
+
+        private string shared_group (string service) {
+            var hash = Checksum.compute_for_string (ChecksumType.SHA256, manifest.app_id + "/" + service);
+            return "oas-use-" + hash.substring (0, 8);
+        }
+
+        private string shared_directory (string service) {
+            return "oas-%s-%s-shared".printf (manifest.app_id, service);
+        }
+
+        /* System services each have their own account, so where there are several each has its own state folder */
+        private string state_directory (Service s) {
+            var systems = 0;
+            foreach (unowned var other in manifest.services.data) {
+                systems += other.system ? 1 : 0;
+            }
+            var directory = "oculus-services/" + manifest.app_id;
+            return s.system && systems > 1 ? directory + "/" + s.name : directory;
+        }
+
+        /* What a service was declared to have on the host, beyond the plain sandbox */
+        private string host_access (Service s) {
+            var text = new StringBuilder ();
+            if (manifest.is_used (s)) {
+                text.append_printf ("Group=%s\nUMask=0007\nRuntimeDirectory=%s\nRuntimeDirectoryMode=0750\n",
+                                    shared_group (s.name), shared_directory (s.name));
+            }
+            if (s.uses != "") {
+                text.append_printf ("SupplementaryGroups=%s\n", shared_group (s.uses));
+            }
+            if (s.session_audio) {
+                text.append ("BindReadOnlyPaths=-%t/pipewire-0\n");
+            }
+            foreach (unowned var entry in s.paths) {
+                var path = entry.substring (0, entry.length - 3);
+                text.append_printf ("%s=%s\n", entry.has_suffix (":rw") ? "ReadWritePaths" : "BindReadOnlyPaths", path);
+            }
+            if (s.capabilities.length > 0) {
+                var caps = string.joinv (" ", s.capabilities);
+                text.append_printf ("CapabilityBoundingSet=%s\nAmbientCapabilities=%s\n", caps, caps);
+            }
+            // Held to what a root action is: nothing that would have something else run with more
+            if (s.paths.length + s.capabilities.length > 0) {
+                text.append ("SELinuxContext=system_u:system_r:oculus_action_t:s0\n");
+            }
+            return text.str;
+        }
+
+        /* A service with devices sees /dev, but may open only the kinds it was given; which nodes of a kind is down to
+         * their permissions */
+        private string device_access (Service s) {
+            var text = new StringBuilder ("DevicePolicy=closed\n");
+            var classes = new GenericSet<string> (str_hash, str_equal);
+            var groups = new StringBuilder ();
+            foreach (unowned var name in s.devices) {
+                var d = manifest.device_set (name);
+                if (d.hid.length > 0) {
+                    classes.add ("char-hidraw");
+                }
+                if (d.usb.length > 0) {
+                    classes.add ("char-usb_device");
+                }
+                foreach (unowned var bus_name in d.buses) {
+                    var bus = NamedBus.load (layout.buses, bus_name);
+                    if (bus != null) {
+                        classes.add (bus.device_class);
+                    }
+                }
+                groups.append_printf (" %s", device_group (manifest.app_id, name));
+            }
+            string[] ordered = {};
+            classes.foreach ((item) => ordered += item);
+            var sorted = new GenericArray<string> ();
+            foreach (unowned var item in ordered) {
+                sorted.add (item);
+            }
+            sorted.sort (strcmp);
+            foreach (unowned var item in sorted.data) {
+                text.append_printf ("DeviceAllow=%s rw\n", item);
+            }
+            text.append_printf ("SupplementaryGroups=%s\n", groups.str.strip ());
+            return text.str;
         }
 
         private string units (Service s) {
@@ -98,7 +237,10 @@ namespace AppServices {
 
         private string sandbox (Service s, string directory) {
             var text = new StringBuilder ();
-            text.append ("NoNewPrivileges=yes\nProtectSystem=strict\nPrivateTmp=yes\nPrivateDevices=yes\n");
+            text.append ("NoNewPrivileges=yes\nProtectSystem=strict\nPrivateTmp=yes\n");
+            text.append (s.devices.length > 0 ? device_access (s) : "PrivateDevices=yes\n");
+            // Hotplug events come over netlink
+            var netlink = s.devices.length > 0 ? " AF_NETLINK" : "";
             text.append ("ProtectKernelTunables=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\n");
             text.append ("LockPersonality=yes\nSystemCallFilter=@system-service\nSystemCallArchitectures=native\n");
             if (s.system) {
@@ -118,11 +260,15 @@ namespace AppServices {
                 text.append ("InaccessiblePaths=-%t/bus -%t/systemd -/run/dbus/system_bus_socket\n");
             }
             text.append_printf ("BindReadOnlyPaths=%%t/%s\n", directory);
-            text.append_printf ("StateDirectory=oculus-services/%s\n", manifest.app_id);
+            text.append_printf ("StateDirectory=%s\n", state_directory (s));
+            if (s.system) {
+                text.append_printf ("Environment=HOME=%%S/%s\n", state_directory (s));
+            }
+            text.append (host_access (s));
             if (s.network) {
-                text.append ("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n");
+                text.append_printf ("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6%s\n", netlink);
             } else {
-                text.append ("RestrictAddressFamilies=AF_UNIX\nIPAddressDeny=any\n");
+                text.append_printf ("RestrictAddressFamilies=AF_UNIX%s\nIPAddressDeny=any\n", netlink);
             }
             if (!s.system) {
                 text.append_printf ("Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%%t/%s/session\n", directory);
@@ -141,7 +287,13 @@ namespace AppServices {
         private string exec (Service s) {
             var line = new StringBuilder (Path.build_filename (files, s.exec[0]));
             for (var i = 1; i < s.exec.length; i++) {
-                line.append_c (' ').append (s.exec[i] == "{schedule}" ? "%i" : s.exec[i]);
+                var argument = s.exec[i] == "{schedule}" ? "%i" : s.exec[i];
+                argument = argument.replace ("{state}", "%S/" + state_directory (s));
+                if (argument.contains ("{runtime}")) {
+                    argument = argument.replace ("{runtime}",
+                                                 "%t/" + shared_directory (s.uses != "" ? s.uses : s.name));
+                }
+                line.append_c (' ').append (argument);
             }
             return line.str;
         }
@@ -153,6 +305,10 @@ namespace AppServices {
             var text = new StringBuilder ();
             text.append_printf ("[Unit]\nDescription=%s %s\n%s", manifest.app_id, s.name, condition (s));
             text.append_printf ("Requires=%s-proxy.service\nAfter=%s-proxy.service\n", name, name);
+            if (s.uses != "") {
+                var used = unit_name (manifest.service (s.uses));
+                text.append_printf ("Requires=%s.service\nAfter=%s.service\n", used, used);
+            }
             text.append_printf ("\n[Service]\nType=dbus\nBusName=%s\nExecStart=%s\n", manifest.bus_name (s), exec (s));
             if (s.has_activation ("persistent")) {
                 text.append ("Restart=on-failure\nRestartSec=5s\n");
@@ -255,9 +411,10 @@ namespace AppServices {
                     xml.append_printf ("    <description xml:lang=\"%s\">%s</description>\n", lang, translated);
                     xml.append_printf ("    <message xml:lang=\"%s\">%s</message>\n", lang, translated);
                 });
+                var elsewhere = p.active_only ? "no" : p.auth;
                 xml.append_printf ("    <defaults><allow_any>%s</allow_any><allow_inactive>%s</allow_inactive>"
                                    + "<allow_active>%s</allow_active></defaults>\n  </action>\n",
-                                   p.auth, p.auth, p.auth);
+                                   elsewhere, elsewhere, p.auth);
             }
             // Changing when a system service runs. Policy names hold no dot, so this cannot be one of them.
             foreach (unowned var s in scheduled.data) {

@@ -14,6 +14,7 @@ Copy `meson install --destdir` output to `/root/dest` and these scripts to `/roo
 | `gate.sh` | real installs and updates through Flatpak's deploy gate (needs the patched Flatpak in `/usr`) |
 | `personal.sh` | an app with only user services: each person allows it, and it can't be installed for one person alone (needs the patched Flatpak) |
 | `schedules.sh` | changing when a system service runs |
+| `devices.sh` | hardware given to a service and taken back, the socket between services, host folders, capabilities, audio, `CheckCaller` and requirements (QEMU arguments are in the script) |
 | `approvefor.sh` | a parent's approval recorded by the family service (needs Strata in `/root/strata`) |
 
 `oculus-strata/tests/vm/strata.sh` runs Strata's real services the same way, after `setup.sh`.
