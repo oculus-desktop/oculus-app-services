@@ -5,7 +5,7 @@ S=(busctl call com.oculusdesktop.AppServices /com/oculusdesktop/AppServices com.
 M=(busctl --user --timeout=60 call com.oculusdesktop.Services.com.example.App.manager /t t.I Run)
 home=/var/home/spikeu
 btrfs subvolume show $home >/dev/null 2>&1 || { mv $home $home.old; btrfs -q subvolume create $home; cp -a $home.old/. $home/; chown -R spikeu:spikeu $home; restorecon -R $home; }
-G=/etc/systemd/user/oas-com.example.App-manager.service
+G=/etc/systemd/user/oas-com.example.App_manager.service
 
 bash /root/app.sh; touch /var/lib/flatpak/.changed; sleep 5
 check unapproved-generates-nothing test ! -e $G
@@ -17,11 +17,20 @@ sleep 4
 check units-generated test -e $G
 check polkit-action pkaction --action-id com.example.App.rollback
 "${U[@]}" systemctl --user restart oculus-app-services-agent >/dev/null 2>&1; sleep 4
-check timer-enabled "${U[@]}" systemctl --user is-active oas-com.example.App-snapshot-hourly.timer
-check timer-task-runs "${U[@]}" systemctl --user start oas-com.example.App-snapshot@hourly.service
+check timer-enabled "${U[@]}" systemctl --user is-active oas-com.example.App_snapshot_hourly.timer
+check timer-task-runs "${U[@]}" systemctl --user start oas-com.example.App_snapshot@hourly.service
 check action-create bash -c "${U[*]} ${M[*]} ss create one | grep -q '\"0'"
 "${U[@]}" "${M[@]}" ss create two
 check snapshot-exists test -d /var/home/.oculus-store/com.example.App/1001/one
+record=/var/lib/oculus-services/approvals/grants/1001/com.example.App.json
+check grant-kept grep -q snapshots $record
+check grant-listed bash -c "${U[*]} ${S[*]} ListGrants | grep -q snapshots"
+# Once kept, polkit is not asked again; once removed, it is
+rule=/etc/polkit-1/rules.d/20-e2e.rules; cp $rule /root/rule.keep; sed -i 's/ || action.id == "com.example.App.snapshots"//' $rule; sleep 2
+check grant-used-without-asking bash -c "${U[*]} ${M[*]} ss list '' | grep -q one"
+check grant-revoked bash -c "${U[*]} ${S[*]} RevokeGrant ss com.example.App snapshots && ! grep -qs snapshots $record"
+check revoked-is-asked-again bash -c "${U[*]} ${M[*]} ss list '' | grep -q 'Not authorized'"
+cp /root/rule.keep $rule; sleep 2
 check action-list bash -c "${U[*]} ${M[*]} ss list '' | grep -q one"
 check bad-parameter bash -c "${U[*]} ${M[*]} ss create ../x | grep -q error"
 check undeclared-action bash -c "${U[*]} ${M[*]} ss nothing x | grep -q error"
@@ -50,6 +59,9 @@ echo '# x' >> /var/lib/flatpak/app/com.example.App/current/active/files/libexec/
 check altered-file-refused test ! -e $G
 rm -rf /var/lib/flatpak/app/com.example.App; touch /var/lib/flatpak/.changed; sleep 5
 check removed-cleans bash -c "test ! -e $G && test ! -e /etc/polkit-1/actions/com.example.App.policy && test ! -e /var/lib/oculus-services/apps/com.example.App && test ! -e /var/lib/oculus-services/approvals/machine/com.example.App.json"
+account=oas-act-$(printf com.example.App | sha256sum | cut -c1-20)
+check removed-account bash -c "! getent passwd $account && ! getent group $account"
+check removed-files-kept bash -c "test -d /var/home/.oculus-store/com.example.App/1001 && test -z \"\$(find /var/home/.oculus-store -xdev \( -nouser -o -nogroup \))\""
 echo "--- daemon log"; journalctl -u oculus-app-servicesd --since -2min -o cat --no-pager | grep -iE "warn|error|critical" | head -8 | cut -c1-220
 echo "--- AVC"; journalctl -b --since -2min --no-pager | grep -E "avc: +denied" | sed "s/.*avc: *//" | cut -c1-200 | sort -u | head -8
 

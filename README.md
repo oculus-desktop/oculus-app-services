@@ -20,8 +20,30 @@ what a person approves, and Software and the parent's request list it.
 | `Extensions=` | installs or removes the app's own Flatpak extensions, chosen by the `install` and `remove` parameters, and reports progress (`Progress` signal) | declared by the installed app, from the Oculus remote |
 | `Mount=`, `Owner=` | mounts folders a person chooses into a folder in their home, seen as `Owner`'s; an action of its own, with the `verb` parameter `add`, `remove`, `list` or `forget` | the person's own folders inside their home; `nosuid,nodev,noexec`; needs `bindfs` |
 
-Root actions run in the SELinux domain of `data/oculus-action.cil`, which the image loads: they can't have anything
-else started with more than they hold.
+An action runs as an account of its app's own, never as root, in an empty root with only the folders it listed and the
+capabilities it declared, within its policy's `Capabilities=`. It runs in the SELinux domain of
+`data/oculus-action.cil`, which the image loads: it can't have anything else started with more than it holds.
+`openat2` and `mount(8)` don't work there.
+
+## What the image offers
+
+A policy may only ask for these where the image lists them, in `/usr/share/oculus-app-services/`. A group is the name
+or path, with `App=` to limit it to one app.
+
+| Directory | Offers | Used by |
+|---|---|---|
+| `units.d` | units to stop and start | `Stops=`, `Starts=` |
+| `commands.d` | commands (`Exec=`) | `Command=`, `Then=` |
+| `writable.d` | folders to write (`When=boot` to limit it to boot) | `Write=`, `rw` in `Paths=` |
+| `readable.d` | folders to read | `Read=` |
+| `talk.d` | bus names (`Bus=session` or `system`) | `Talk=`, `SystemTalk=` |
+
+`{store}` and `{caller.home}` need no offer.
+
+## Grants
+
+`[Policy x]` has `Name=`, `Description=`, `Capabilities=`, `Auth=` and `Persist=`. `ListGrants` and `RevokeGrant` on
+`com.oculusdesktop.AppServices` list and remove what persists.
 
 ## What a service may have
 
@@ -31,7 +53,7 @@ Everything is declared in the policy, shown before approval, and refused if unkn
 |---|---|---|
 | `Devices=` | the hardware of a `[Devices x]` block: `Description`, `Hid=` (`vendor:product` or `bus:vendor:product`), `Usb=`, `Buses=` (named in `devices.d`) | system services; full IDs only; never security keys or smart cards. `Usb=` skips devices with a HID interface: list those under `Hid=` |
 | `Session=audio` | the person's PipeWire socket | user services |
-| `Paths=/x:ro;/y:rw;` | host folders | system services; writing only below `/var/lib`, `/var/opt`, `/var/cache`, `/var/log`, `/srv` |
+| `Paths=/x:ro;/y:rw;` | host folders | system services; writing only below `/var/lib`, `/var/opt`, `/var/cache`, `/var/log`, `/srv`, and only what `writable.d` offers |
 | `Capabilities=` | the capabilities actions can list | system services |
 | `Uses=other` | the sockets of another system service of the app, in `{runtime}` | `other` is persistent and uses none |
 

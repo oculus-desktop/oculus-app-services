@@ -13,6 +13,12 @@ namespace AppServices {
         public string os_release = "/etc/os-release";
         /* Units an image package lets apps turn on and off (`Stops=`, `Starts=`) */
         public string units_offered = "/usr/share/oculus-app-services/units.d";
+        /* Likewise the host programs a `Command=` may run, the folders a `Write=` may name beyond the app's own, and
+         * the bus names a service may talk to */
+        public string commands_offered = "/usr/share/oculus-app-services/commands.d";
+        public string writable_offered = "/usr/share/oculus-app-services/writable.d";
+        public string readable_offered = "/usr/share/oculus-app-services/readable.d";
+        public string talk_offered = "/usr/share/oculus-app-services/talk.d";
         public string mount_program = "/usr/libexec/oculus-app-services/app-mount";
 
         /* The one source whose apps may install services: Oculus's own remote. Its name and its address are both
@@ -67,13 +73,21 @@ namespace AppServices {
 
         /* Whether an image package offered `unit` to `app_id`: a [unit] group in units.d, naming the app or anyone */
         public bool unit_offered (string unit, string app_id) {
+            return offered (units_offered, unit, app_id);
+        }
+
+        /* Whether a file in `directory` has a [entry] group for `app_id` (or for anyone), whose `key` is `value` */
+        private static bool offered (string directory, string entry, string app_id, string key = "",
+                                     string value = "") {
             try {
-                var dir = Dir.open (units_offered);
+                var dir = Dir.open (directory);
                 string? name;
                 while ((name = dir.read_name ()) != null) {
                     var file = new KeyFile ();
-                    file.load_from_file (Path.build_filename (units_offered, name), KeyFileFlags.NONE);
-                    if (file.has_group (unit) && (!file.has_key (unit, "App") || file.get_string (unit, "App") == app_id)) {
+                    file.load_from_file (Path.build_filename (directory, name), KeyFileFlags.NONE);
+                    if (file.has_group (entry)
+                        && (!file.has_key (entry, "App") || file.get_string (entry, "App") == app_id)
+                        && (key == "" || !file.has_key (entry, key) || file.get_string (entry, key) == value)) {
                         return true;
                     }
                 }
@@ -81,6 +95,74 @@ namespace AppServices {
                 debug ("%s", e.message);
             }
             return false;
+        }
+
+        /* The command line a `Then=` name stands for, or null where the image doesn't offer it to this app */
+        public string[]? host_command (string name, string app_id) {
+            try {
+                var dir = Dir.open (commands_offered);
+                string? entry;
+                while ((entry = dir.read_name ()) != null) {
+                    var file = new KeyFile ();
+                    file.load_from_file (Path.build_filename (commands_offered, entry), KeyFileFlags.NONE);
+                    if (file.has_group (name) && file.has_key (name, "Exec") && file.has_key (name, "App")
+                        && file.get_string (name, "App") == app_id) {
+                        return file.get_string_list (name, "Exec");
+                    }
+                }
+            } catch (Error e) {
+                debug ("%s", e.message);
+            }
+            return null;
+        }
+
+        /* What the policy asks for that this computer offers to no one, or not to this app */
+        public string[] unoffered (Manifest manifest) {
+            string[] result = {};
+            var id = manifest.app_id;
+            foreach (unowned var a in manifest.actions.data) {
+                if (a.command.length > 0 && !offered (commands_offered, a.command[0], id)) {
+                    result += "the command %s".printf (a.command[0]);
+                }
+                foreach (unowned var path in a.write) {
+                    if (path != "{store}" && path != "{caller.home}"
+                        && !offered (writable_offered, path, id, "When", a.when)) {
+                        result += "writing to %s".printf (path);
+                    }
+                }
+                // What may be written may be read
+                foreach (unowned var path in a.read) {
+                    if (path != "{store}" && path != "{caller.home}"
+                        && !offered (writable_offered, path, id, "When", a.when)
+                        && !offered (readable_offered, path, id)) {
+                        result += "reading %s".printf (path);
+                    }
+                }
+                foreach (unowned var name in a.then) {
+                    if (host_command (name, id) == null) {
+                        result += "the command %s".printf (name);
+                    }
+                }
+            }
+            foreach (unowned var s in manifest.services.data) {
+                foreach (unowned var entry in s.paths) {
+                    var path = entry.substring (0, entry.length - 3);
+                    if (entry.has_suffix (":rw") && !offered (writable_offered, path, id, "When", "now")) {
+                        result += "writing to %s".printf (path);
+                    }
+                }
+                foreach (unowned var name in s.talk) {
+                    if (!offered (talk_offered, name, id, "Bus", "session")) {
+                        result += "talking to %s".printf (name);
+                    }
+                }
+                foreach (unowned var name in s.system_talk) {
+                    if (!offered (talk_offered, name, id, "Bus", "system")) {
+                        result += "talking to %s".printf (name);
+                    }
+                }
+            }
+            return result;
         }
 
         public string boot_queue () {

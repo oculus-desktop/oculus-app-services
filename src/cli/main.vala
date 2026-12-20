@@ -28,15 +28,59 @@ string description (Json.Object policy) {
     return policy.get_string_member ("description");
 }
 
+/* {store} and {caller.home}, as people know them */
+string folder (string path) {
+    return path == "{store}" ? "its own stored files" : (path == "{caller.home}" ? "your home folder" : path);
+}
+
+string[] strings (Json.Object object, string member) {
+    string[] result = {};
+    foreach (var node in object.get_array_member (member).get_elements ()) {
+        result += node.get_string ();
+    }
+    return result;
+}
+
 void describe (Json.Object facts) {
     if (facts.get_boolean_member ("root-helper")) {
-        print ("  ! Runs its own program as administrator\n");
+        print ("  ! Runs its own program with more access than an app has\n");
+    }
+    foreach (unowned var cap in strings (facts, "action-capabilities")) {
+        print ("  ! Its programs can: %s (%s)\n", AppServices.capability_words (cap), cap);
+    }
+    foreach (unowned var path in strings (facts, "writable")) {
+        print ("  ! Changes %s\n", folder (path));
+    }
+    foreach (unowned var path in strings (facts, "readable")) {
+        print ("  ! Reads %s\n", folder (path));
+    }
+    foreach (unowned var line in strings (facts, "caller-actions")) {
+        print ("  ! Runs as you, outside the app's sandbox: %s\n", line);
+    }
+    if (facts.get_boolean_member ("host-mounts")) {
+        print ("  ! Attaches folders and disks that other apps see\n");
+    }
+    foreach (unowned var unit in strings (facts, "units")) {
+        print ("  ! Turns the system service %s on and off\n", unit);
+    }
+    if (strings (facts, "extensions").length > 0) {
+        print ("  - Downloads optional parts of the app\n");
+    }
+    if (facts.get_boolean_member ("shares-folders")) {
+        print ("  ! Makes folders you choose available to the app\n");
     }
     foreach (var node in facts.get_array_member ("commands").get_elements ()) {
         print ("  ! Runs as administrator: %s\n", node.get_string ());
     }
     foreach (var node in facts.get_array_member ("policies").get_elements ()) {
-        print ("  - %s\n", description (node.get_object ()));
+        var policy = node.get_object ();
+        print ("  - %s: %s\n", policy.get_string_member ("name"), description (policy));
+        foreach (unowned var cap in strings (policy, "capabilities")) {
+            print ("    %s (%s)\n", AppServices.capability_words (cap), cap);
+        }
+        if (policy.get_boolean_member ("persist")) {
+            print ("    Once allowed, the app keeps this until you remove it in Security & Privacy.\n");
+        }
     }
     foreach (var node in facts.get_array_member ("devices").get_elements ()) {
         var devices = node.get_object ();
@@ -57,6 +101,25 @@ void describe (Json.Object facts) {
         print ("  - Background service %s (%s), started by: %s%s\n", service.get_string_member ("name"),
                service.get_boolean_member ("system") ? "its own account" : "as you", string.joinv (", ", when),
                service.get_boolean_member ("network") ? ", with network access" : "");
+        var home = service.get_string_member ("home");
+        if (home != "none") {
+            print ("  ! %s your files\n", home == "read-only" ? "Reads" : "Reads and changes (full control of)");
+        }
+        foreach (unowned var name in strings (service, "talk")) {
+            print ("  ! Talks to %s in your session\n", name);
+        }
+        foreach (unowned var name in strings (service, "system-talk")) {
+            print ("  ! Talks to the system service %s\n", name);
+        }
+        foreach (unowned var address in strings (service, "listen")) {
+            print ("    Accepts connections on %s\n", address);
+        }
+        if (service.get_string_member ("uses") != "") {
+            print ("    Uses the sockets and group of %s\n", service.get_string_member ("uses"));
+        }
+        foreach (unowned var name in strings (service, "devices")) {
+            print ("  ! Uses the hardware listed as %s\n", name);
+        }
         if (service.get_boolean_member ("session-audio")) {
             print ("    It can play sound and listen to your microphones.\n");
         }

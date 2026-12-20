@@ -15,6 +15,17 @@
     </defaults>
   </action>
 
+  <!-- Asked each time, so that the folder an app names is one the person saw -->
+  <action id="com.oculusdesktop.appservices.share-folder">
+    <description>Share a folder with an app</description>
+    <message>Authentication is required to share a folder with this app</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+
   <action id="com.oculusdesktop.appservices.approve-personal">
     <description>Allow an app's background services</description>
     <message>Authentication is required to let this app run its background services for you</message>

@@ -23,6 +23,7 @@ Activation=dbus
 Exec=libexec/tick
 Policies=look;
 [Policy look]
+Name=Look
 Description=Look at who you are
 Auth=yes
 Actions=who;
@@ -41,7 +42,7 @@ as_person() { "${U[@]}" flatpak remote-modify --user --url="$1" oculus; }
 "${U[@]}" flatpak remote-add --user --no-gpg-verify oculus $W/repo >/dev/null
 "${U[@]}" flatpak install -y --user --no-deps --no-deploy oculus $ID >/dev/null
 as_person oci+https://flatpakrepo.oculusdesktop.com
-check for-one-person-refused refused "installed for everyone" "${U[@]}" flatpak install -y --user --no-deps --no-pull oculus $ID
+check for-one-person-refused refused "installed for everyone" "${U[@]}" flatpak install -y --user --no-deps --no-pull oculus app/$ID/x86_64/stable
 "${U[@]}" flatpak remote-delete --user --force oculus >/dev/null 2>&1
 
 flatpak remote-delete --system --force oculus >/dev/null 2>&1
@@ -57,10 +58,10 @@ check person-approves "${U[@]}" python3 $W/approve.py $ID
 rm -f /etc/polkit-1/rules.d/00-personal-test.rules
 check installs-for-everyone install
 sleep 3
-check units-generated test -e /etc/systemd/user/oas-$ID-tick.service
+check units-generated test -e /etc/systemd/user/oas-${ID}_tick.service
 check no-machine-approval test ! -e /var/lib/oculus-services/approvals/machine/$ID.json
 check person-recorded test -e /var/lib/oculus-services/approvals/users/1001/$ID.json
 flatpak uninstall -y --system $ID >/dev/null 2>&1; sleep 3
-check removed-units test ! -e /etc/systemd/user/oas-$ID-tick.service
+check removed-units test ! -e /etc/systemd/user/oas-${ID}_tick.service
 check removed-approval test ! -e /var/lib/oculus-services/approvals/users/1001/$ID.json
 flatpak remote-delete --system --force oculus >/dev/null 2>&1; rm -rf $W/app $W/repo $W/approve.py

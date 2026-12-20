@@ -84,7 +84,7 @@ namespace AppServices {
                 }
             }
 
-            // By kind and bus, not by ID: a longer list of the same kind of device is no new question
+            // Every ID is its own grant: a block of lights must not become a keyboard without asking
             foreach (unowned var d in manifest.devices.data) {
                 var id = "devices:" + d.name;
                 access.machine.add ("%s:description:%s".printf (id, d.description_raw));
@@ -93,6 +93,12 @@ namespace AppServices {
                 }
                 if (d.usb.length > 0) {
                     access.machine.add (id + ":usb");
+                }
+                foreach (unowned var device in d.hid) {
+                    access.machine.add ("%s:hid:%s".printf (id, device));
+                }
+                foreach (unowned var device in d.usb) {
+                    access.machine.add ("%s:usb:%s".printf (id, device));
                 }
                 foreach (unowned var bus in d.buses) {
                     access.machine.add ("%s:bus:%s".printf (id, bus));
@@ -119,6 +125,15 @@ namespace AppServices {
                 foreach (unowned var name in p.actions) {
                     set.add ("%s:action:%s".printf (id, name));
                 }
+                if (p.title_raw != "") {
+                    set.add ("%s:name:%s".printf (id, p.title_raw));
+                }
+                if (p.persist) {
+                    set.add (id + ":persist");
+                }
+                foreach (unowned var cap in p.capabilities) {
+                    set.add ("%s:capability:%s".printf (id, cap));
+                }
             }
 
             foreach (unowned var a in manifest.actions.data) {
@@ -139,15 +154,21 @@ namespace AppServices {
                 }
                 if (a.is_helper ()) {
                     set.add ("%s:helper:%s".printf (id, a.helper));
-                    set.add ("%s:arguments:%s".printf (id, string.joinv (" ", a.arguments)));
+                    set.add ("%s:arguments:%s".printf (id, words (a.arguments)));
                 } else if (a.command.length > 0) {
-                    set.add ("%s:command:%s".printf (id, string.joinv (" ", a.command)));
+                    set.add ("%s:command:%s".printf (id, words (a.command)));
                 }
                 foreach (unowned var cap in a.capabilities) {
                     set.add ("%s:capability:%s".printf (id, cap));
                 }
                 foreach (unowned var path in a.write) {
                     set.add ("%s:write:%s".printf (id, path));
+                }
+                foreach (unowned var path in a.read) {
+                    set.add ("%s:read:%s".printf (id, path));
+                }
+                foreach (unowned var name in a.then) {
+                    set.add ("%s:then:%s".printf (id, name));
                 }
                 if (!a.as_caller) {
                     set.add (id + ":as-root");
@@ -158,6 +179,35 @@ namespace AppServices {
                 set.add ("%s:when:%s".printf (id, a.when));
             }
             return access;
+        }
+
+        /* The part of an app's access that running under one policy uses */
+        public static string[] of_policy (Manifest manifest, Policy policy) {
+            var all = of (manifest);
+            string[] prefixes = { "policy:%s:".printf (policy.name) };
+            foreach (unowned var name in policy.actions) {
+                prefixes += "action:%s:".printf (name);
+            }
+            string[] result = {};
+            foreach (var list in new GenericSet<string>[] { all.machine, all.personal }) {
+                list.foreach ((item) => {
+                    foreach (unowned var prefix in prefixes) {
+                        if (item.has_prefix (prefix)) {
+                            result += item;
+                        }
+                    }
+                });
+            }
+            return result;
+        }
+
+        /* A space inside one is marked, so that different lists never make the same grant */
+        private static string words (string[] list) {
+            string[] escaped = {};
+            foreach (unowned var word in list) {
+                escaped += word.replace ("\\", "\\\\").replace (" ", "\\ ");
+            }
+            return string.joinv (" ", escaped);
         }
 
         private static string[] sorted (GenericSet<string> set) {

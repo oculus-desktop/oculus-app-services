@@ -64,11 +64,13 @@ Exec=libexec/probe;audio
 Session=audio
 
 [Policy control]
+Name=Control
 Description=Change the lights
 Auth=yes
 Active=yes
 
 [Policy peek]
+Name=Peek
 Description=Read the lights
 Auth=yes
 $2
@@ -92,7 +94,7 @@ acl() { getfacl -cp /dev/hidraw* /dev/i2c-* /dev/bus/usb/*/* 2>/dev/null | grep 
 app '1209:0001;1209:0003;' '' 1; sleep 5
 approve >/dev/null; sleep 8
 "${U[@]}" systemctl --user restart oculus-app-services-agent >/dev/null 2>&1; sleep 5
-for s in server daemon host; do check "$s-running" systemctl is-active oas-com.example.App-$s.service; done
+for s in server daemon host; do check "$s-running" systemctl is-active oas-com.example.App_$s.service; done
 
 check listed-hid-opens report server 'r["devices"].get("hid 1209:0001") == "yes"'
 check unlisted-hid-refused report server 'r["devices"].get("hid 1209:0002") not in (None, "yes")'
@@ -137,7 +139,7 @@ check caller-unknown-policy bash -c '[[ $1 == refused* ]] || { echo "$1"; false;
 check caller-not-flatpak bash -c '[[ $1 == refused* ]] || { echo "$1"; false; }' _ "$("${U[@]}" python3 /var/tmp/ask.py peek 2>&1)"
 
 # Taking an ID away takes its access back, without asking again
-app '1209:0002;' '' 2; sleep 12
+app '1209:0002;' '' 2; sleep 4; approve >/dev/null; sleep 12  # a new ID is a new question
 check dropped-id-closed report server 'r["devices"].get("hid 1209:0001") != "yes"'
 check added-id-opens report server 'r["devices"].get("hid 1209:0002") == "yes"'
 
@@ -149,15 +151,15 @@ Activation=persistent
 Exec=libexec/probe;later
 MinPlatform=99.0
 Required=no' 3; sleep 4; approve >/dev/null; sleep 10
-check optional-left-out test ! -e /etc/systemd/system/oas-com.example.App-later.service
-check rest-installed systemctl is-active oas-com.example.App-server.service
+check optional-left-out test ! -e /etc/systemd/system/oas-com.example.App_later.service
+check rest-installed systemctl is-active oas-com.example.App_server.service
 app '1209:0002;' '
 [Service later]
 Type=system
 Activation=persistent
 Exec=libexec/probe;later
 NeedsLibraries=libnotthere.so.1;' 4; sleep 10
-check required-refused test ! -e /etc/systemd/system/oas-com.example.App-server.service
+check required-refused test ! -e /etc/systemd/system/oas-com.example.App_server.service
 check refused-acl-gone bash -c "[ $(acl) = 0 ]"
 
 app '1209:0001;' '' 5; sleep 4; approve >/dev/null; sleep 12

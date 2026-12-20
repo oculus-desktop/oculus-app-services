@@ -1,6 +1,7 @@
 core_lib = static_library(
     'app-services-core',
     'Access.vala',
+    'Accounts.vala',
     'Approvals.vala',
     'Devices.vala',
     'Facts.vala',

@@ -23,7 +23,103 @@ namespace AppServices {
         public string libexec = "/usr/libexec/oculus-app-services";
     }
 
+    /* An empty tree (data/oculus-app-services.tmpfiles) that confined programs see as their root */
+    public const string SKELETON = "/run/oculus-app-services/root";
+
+    /* The account an app's actions run as. Never root: what it may do beyond an account is its capabilities. */
+    public string action_account (string app_id) {
+        return "oas-act-" + Checksum.compute_for_string (ChecksumType.SHA256, app_id).substring (0, 20);
+    }
+
+    /* A root of its own for a program that runs with more than the plain sandbox: nothing of the computer's is in it
+     * but the programs, the little of /etc they need, and what is listed. Lines of a [Service] section. */
+    public string[] empty_root (string[] read_only, string[] writable) {
+        string[] lines = {
+            "RootDirectory=" + SKELETON, "MountAPIVFS=yes", "TemporaryFileSystem=/var:ro",
+            "BindReadOnlyPaths=/usr",
+            "BindReadOnlyPaths=-/etc/ld.so.cache -/etc/ld.so.conf -/etc/ld.so.conf.d -/etc/alternatives "
+            + "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/localtime",
+            // Looking up accounts systemd-homed keeps
+            "BindReadOnlyPaths=-/run/systemd/userdb"
+        };
+        foreach (unowned var path in read_only) {
+            lines += "BindReadOnlyPaths=-" + path;
+        }
+        foreach (unowned var path in writable) {
+            lines += "BindPaths=-" + path;
+        }
+        return lines;
+    }
+
+    /* What a root action is held to beside its root. `capabilities` are all it gets, and each opens only what it needs.
+     * With `host_mounts` what it mounts is for the computer to see, so nothing that would give it mounts of its own. */
+    public string[] hardening (string[] capabilities, bool host_mounts) {
+        var admin = "CAP_SYS_ADMIN" in capabilities;
+        var network = "CAP_NET_ADMIN" in capabilities || "CAP_NET_BIND_SERVICE" in capabilities;
+        var held = string.joinv (" ", capabilities);
+        string[] lines = {
+            "NoNewPrivileges=yes", "CapabilityBoundingSet=" + held, "AmbientCapabilities=" + held,
+            "LockPersonality=yes", "SystemCallArchitectures=native",
+            "SystemCallFilter=@system-service" + (admin ? " @mount" : ""),
+            "RestrictAddressFamilies=AF_UNIX" + (network ? " AF_INET AF_INET6 AF_NETLINK" : "")
+        };
+        if (host_mounts) {
+            return lines;
+        }
+        string[] own = {
+            "PrivateDevices=yes", "PrivateTmp=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
+            "ProtectKernelLogs=yes", "ProtectControlGroups=yes", "ProtectClock=yes", "ProtectHostname=yes",
+            "ProtectProc=invisible", "RestrictSUIDSGID=yes"
+        };
+        foreach (unowned var line in own) {
+            lines += line;
+        }
+        // A new user namespace would hand it that capability inside
+        if (!admin) {
+            lines += "RestrictNamespaces=yes";
+        }
+        if (!network) {
+            lines += "PrivateNetwork=yes";
+            lines += "IPAddressDeny=any";
+        }
+        return lines;
+    }
+
     public const string EXECUTOR = "com.oculusdesktop.AppServices";
+
+    /* The units of one service. App IDs may hold "-", "_" and "."; service and schedule names only "-", so the last
+     * "_" always divides them and no two services share a name. The proxies' "." keeps them apart from main units. */
+    public string unit_name (string app_id, string service) {
+        return "oas-%s_%s".printf (app_id, service);
+    }
+
+    /* The app and service whose bus proxy a process is, from the line of its /proc/PID/cgroup. Only the unit where
+     * systemd put it counts: anyone can give a unit, or a slice, of their own whatever name they like. `system` says
+     * which service manager it belongs to. */
+    public bool proxy_of (string cgroup, uint uid, out string app_id, out string service, out bool system) {
+        app_id = "";
+        service = "";
+        system = false;
+        var line = cgroup.strip ();
+        var unit = Path.get_basename (line);
+        if (line == "0::/system.slice/" + unit) {
+            system = true;
+        } else if (line != "0::/user.slice/user-%u.slice/user@%u.service/app.slice/%s".printf (uid, uid, unit)) {
+            return false;
+        }
+        var suffix = unit.has_suffix (".task-proxy.service") ? ".task-proxy.service" : ".proxy.service";
+        if (!unit.has_prefix ("oas-") || !unit.has_suffix (suffix)) {
+            return false;
+        }
+        var name = unit.substring (4, unit.length - 4 - suffix.length);
+        var at = name.last_index_of ("_");
+        if (at <= 0) {
+            return false;
+        }
+        app_id = name.substring (0, at);
+        service = name.substring (at + 1);
+        return true;
+    }
 
     public class Generator : Object {
         private Manifest manifest;
@@ -41,17 +137,24 @@ namespace AppServices {
         }
 
         public string unit_name (Service service) {
-            return "oas-%s-%s".printf (manifest.app_id, service.name);
+            return AppServices.unit_name (manifest.app_id, service.name);
         }
 
         /* Account names are short, so the app ID is hashed into it */
         public string account (Service service) {
             var hash = Checksum.compute_for_string (ChecksumType.SHA256, manifest.app_id + "/" + service.name);
-            var name = service.name.length > 16 ? service.name.substring (0, 16) : service.name;
-            return "oas-%s-%s".printf (name, hash.substring (0, 8));
+            var name = service.name.length > 6 ? service.name.substring (0, 6) : service.name;
+            return "oas-%s-%s".printf (name, hash.substring (0, 20));
         }
 
         public void generate () {
+            foreach (unowned var a in manifest.actions.data) {
+                if (!a.as_caller && a.runs_program ()) {
+                    output[Path.build_filename (layout.sysusers, "oas-action-%s.conf".printf (manifest.app_id))] =
+                        "u %s - \"%s actions\" /nonexistent\n".printf (action_account (manifest.app_id),
+                                                                       manifest.app_id);
+                }
+            }
             foreach (unowned var s in manifest.services.data) {
                 if (!s.available) {
                     continue;
@@ -121,11 +224,11 @@ namespace AppServices {
 
         private string shared_group (string service) {
             var hash = Checksum.compute_for_string (ChecksumType.SHA256, manifest.app_id + "/" + service);
-            return "oas-use-" + hash.substring (0, 8);
+            return "oas-use-" + hash.substring (0, 20);
         }
 
         private string shared_directory (string service) {
-            return "oas-%s-%s-shared".printf (manifest.app_id, service);
+            return AppServices.unit_name (manifest.app_id, service) + "_shared";
         }
 
         /* System services each have their own account, so where there are several each has its own state folder */
@@ -151,9 +254,24 @@ namespace AppServices {
             if (s.session_audio) {
                 text.append ("BindReadOnlyPaths=-%t/pipewire-0\n");
             }
+            var confined = s.system && s.capabilities.length > 0;
             foreach (unowned var entry in s.paths) {
                 var path = entry.substring (0, entry.length - 3);
-                text.append_printf ("%s=%s\n", entry.has_suffix (":rw") ? "ReadWritePaths" : "BindReadOnlyPaths", path);
+                var writable = confined ? "BindPaths" : "ReadWritePaths";
+                text.append_printf ("%s=%s\n", entry.has_suffix (":rw") ? writable : "BindReadOnlyPaths", path);
+            }
+            // One that holds capabilities sees only what it listed, as an action does
+            if (confined) {
+                var copy = files.has_suffix ("/current") ? Path.get_dirname (files) : files;
+                foreach (unowned var line in empty_root ({ copy }, {})) {
+                    text.append (line).append_c ('\n');
+                }
+                if (s.uses != "") {
+                    text.append_printf ("BindPaths=-%%t/%s\n", shared_directory (s.uses));
+                }
+                if (s.devices.length > 0) {
+                    text.append ("BindReadOnlyPaths=-/run/udev\n");
+                }
             }
             if (s.capabilities.length > 0) {
                 var caps = string.joinv (" ", s.capabilities);
@@ -249,13 +367,18 @@ namespace AppServices {
                 text.append ("InaccessiblePaths=-/run/dbus\n");
             } else {
                 text.append ("PrivateUsers=yes\n");
-                // ProtectHome also empties /run/user, so the proxy's folder is bound back below
+                // ProtectSystem=strict leaves the home readable, which is all read-only needs
                 if (s.home == "none") {
                     text.append ("ProtectHome=tmpfs\n");
-                } else if (s.home == "read-only") {
-                    text.append ("ProtectHome=read-only\n");
                 } else {
-                    text.append ("ReadWritePaths=%h\n");
+                    // Whatever of the home it has, the session's sockets (other apps' proxies, agents) are not part
+                    text.append ("TemporaryFileSystem=%t:ro\n");
+                }
+                if (s.home == "read-write") {
+                    // Files the session would run outside the sandbox
+                    text.append ("ReadWritePaths=%h\nReadOnlyPaths=-%h/.config/systemd -%h/.config/autostart "
+                                 + "-%h/.local/share/systemd -%h/.bashrc -%h/.bash_profile -%h/.profile "
+                                 + "-%h/.zshrc\n");
                 }
                 text.append ("InaccessiblePaths=-%t/bus -%t/systemd -/run/dbus/system_bus_socket\n");
             }
@@ -268,6 +391,11 @@ namespace AppServices {
             if (s.network) {
                 text.append_printf ("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6%s\n", netlink);
             } else {
+                // Abstract sockets (the X server's among them) belong to the network namespace. Hotplug events only
+                // reach the computer's own, so a service with devices stays in it.
+                if (s.devices.length == 0) {
+                    text.append ("PrivateNetwork=yes\n");
+                }
                 text.append_printf ("RestrictAddressFamilies=AF_UNIX%s\nIPAddressDeny=any\n", netlink);
             }
             if (!s.system) {
@@ -280,8 +408,7 @@ namespace AppServices {
         /* A person's services do nothing until they have approved them. (System services are only generated once the
          * computer's approval is there.) */
         private string condition (Service s) {
-            return s.system ? "" : "ConditionPathExists=%s/users/%%U/%s.json\n".printf (layout.approvals,
-                                                                                       manifest.app_id);
+            return s.system ? "" : "ConditionPathExists=%s/active/%%U/%s\n".printf (layout.approvals, manifest.app_id);
         }
 
         private string exec (Service s) {
@@ -300,11 +427,11 @@ namespace AppServices {
 
         private void main_units (Service s) {
             var name = unit_name (s);
-            output[Path.build_filename (units (s), name + "-proxy.service")] = proxy (s, name, true);
+            output[Path.build_filename (units (s), name + ".proxy.service")] = proxy (s, name, true);
 
             var text = new StringBuilder ();
             text.append_printf ("[Unit]\nDescription=%s %s\n%s", manifest.app_id, s.name, condition (s));
-            text.append_printf ("Requires=%s-proxy.service\nAfter=%s-proxy.service\n", name, name);
+            text.append_printf ("Requires=%s.proxy.service\nAfter=%s.proxy.service\n", name, name);
             if (s.uses != "") {
                 var used = unit_name (manifest.service (s.uses));
                 text.append_printf ("Requires=%s.service\nAfter=%s.service\n", used, used);
@@ -360,12 +487,12 @@ namespace AppServices {
 
         private void task_units (Service s) {
             var name = unit_name (s);
-            var directory = name + "-task";
-            output[Path.build_filename (units (s), name + "-task-proxy.service")] = proxy (s, directory, false);
+            var directory = name + ".task";
+            output[Path.build_filename (units (s), name + ".task-proxy.service")] = proxy (s, directory, false);
 
             var text = new StringBuilder ();
             text.append_printf ("[Unit]\nDescription=%s %s (%%i)\n%s", manifest.app_id, s.name, condition (s));
-            text.append_printf ("Requires=%s-task-proxy.service\nAfter=%s-task-proxy.service\n", name, name);
+            text.append_printf ("Requires=%s.task-proxy.service\nAfter=%s.task-proxy.service\n", name, name);
             text.append_printf ("\n[Service]\nType=oneshot\nExecStart=%s\n", exec (s));
             text.append (sandbox (s, directory));
             output[Path.build_filename (units (s), name + "@.service")] = text.str;
@@ -375,7 +502,7 @@ namespace AppServices {
                     continue;
                 }
                 try {
-                    output[Path.build_filename (units (s), "%s-%s.timer".printf (name, t.schedule))] =
+                    output[Path.build_filename (units (s), "%s_%s.timer".printf (name, t.schedule))] =
                         timer_unit (manifest.app_id, s.name, t.schedule, t.on_calendar, t.cron, t.after_start,
                                     t.persistent, s.system);
                 } catch (ScheduleError e) {
@@ -473,7 +600,7 @@ namespace AppServices {
         if (persistent) {
             text.append ("Persistent=yes\n");
         }
-        text.append_printf ("Unit=oas-%s-%s@%s.service\n\n[Install]\nWantedBy=timers.target\n", app_id, service,
+        text.append_printf ("Unit=%s@%s.service\n\n[Install]\nWantedBy=timers.target\n", unit_name (app_id, service),
                             schedule);
         return text.str;
     }

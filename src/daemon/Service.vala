@@ -28,6 +28,9 @@ namespace AppServices {
         /* How far an action's download of the app's extensions has got */
         public signal void progress (string app_id, string action_name, uint percent);
 
+        /* Something ran on its own and had nobody to ask: `uid` is told, to allow it in the app */
+        public signal void grant_needed (uint uid, string app_id, string policy);
+
         /* Folders were mounted or unmounted for a person (`Mount=`), for whatever shows them to look again */
         public signal void mounts_changed (uint uid);
 
@@ -47,45 +50,77 @@ namespace AppServices {
         }
 
         /* The service's name may hold "-", so it is matched against the manifest rather than split blindly */
-        private async AppServices.Service caller_service (string sender, out Manifest manifest) throws Error {
+        private async AppServices.Service caller_service (string sender, out Manifest manifest,
+                                                          out bool unattended = null) throws Error {
+            unattended = false;
             string cgroup;
             var pid = yield pid_of (sender);
             FileUtils.get_contents ("/proc/%u/cgroup".printf (pid), out cgroup);
-            var line = cgroup.strip ();
-            var caller = yield uid_of (sender);
-            var unit = Path.get_basename (line);
-            if (unit.has_prefix ("oas-") && unit.has_suffix ("-proxy.service")) {
-                var name = unit.substring (4, unit.length - 4 - "-proxy.service".length);
-                if (name.has_suffix ("-task")) {
-                    name = name.substring (0, name.length - 5);
-                }
-                for (var dash = name.index_of ("-"); dash > 0; dash = name.index_of ("-", dash + 1)) {
-                    var found = manager.manifest (name.substring (0, dash));
-                    var service = found != null ? found.service (name.substring (dash + 1)) : null;
-                    if (service != null) {
-                        // A system service's unit is under system.slice, a user's is not
-                        if (service.system != line.contains ("/system.slice/")) {
-                            break;
-                        }
-                        manifest = found;
-                        return service;
-                    }
+            string app_id, name;
+            bool system;
+            if (proxy_of (cgroup, yield uid_of (sender), out app_id, out name, out system)) {
+                var found = manager.manifest (app_id);
+                var service = found != null ? found.service (name) : null;
+                if (service != null && service.system == system) {
+                    manifest = found;
+                    // A timer started it: there is nobody to ask
+                    unattended = cgroup.strip ().has_suffix (".task-proxy.service");
+                    return service;
                 }
             }
             throw new ServiceError.NOT_ALLOWED ("Only an app's service may ask this");
         }
 
-        private async bool authorized (string subject_name, string action_id) throws Error {
+        private async bool authorized (string subject_name, string action_id,
+                                       HashTable<string, string>? details = null, bool ask = true) throws Error {
             var subject = new VariantBuilder (new VariantType ("a{sv}"));
             subject.add ("{sv}", "name", new Variant.string (subject_name));
             var reply = yield bus.call ("org.freedesktop.PolicyKit1", "/org/freedesktop/PolicyKit1/Authority",
                                         "org.freedesktop.PolicyKit1.Authority", "CheckAuthorization",
-                                        new Variant ("((sa{sv})sa{ss}us)", "system-bus-name", subject, action_id,
-                                                     null, 1, ""),
+                                        new Variant ("((sa{sv})s@a{ss}us)", "system-bus-name", subject,
+                                                     action_id, strings (details), ask ? 1 : 0, ""),
                                         new VariantType ("((bba{ss}))"), DBusCallFlags.NONE, int.MAX);
             bool allowed;
             reply.get_child_value (0).get_child (0, "b", out allowed);
             return allowed;
+        }
+
+        private static Variant strings (HashTable<string, string>? table) {
+            var builder = new VariantBuilder (new VariantType ("a{ss}"));
+            if (table != null) {
+                table.foreach ((key, value) => builder.add ("{ss}", key, value));
+            }
+            return builder.end ();
+        }
+
+        /* The app's name as the launcher shows it */
+        private string app_name (string app_id) {
+            try {
+                var entry = new KeyFile ();
+                entry.load_from_file (Path.build_filename (manager.paths.flatpak, "exports", "share", "applications",
+                                                           app_id + ".desktop"), KeyFileFlags.NONE);
+                return entry.get_locale_string ("Desktop Entry", "Name");
+            } catch (Error e) {
+                return app_id;
+            }
+        }
+
+        /* What the prompt shows. Our own agent draws it from the parts, any other shows the message. */
+        private HashTable<string, string> prompt_details (Manifest manifest, Policy policy) {
+            var name = app_name (manifest.app_id);
+            var details = new HashTable<string, string> (str_hash, str_equal);
+            details["polkit.message"] = grant_message (name, manifest, policy);
+            details["oculus.app"] = manifest.app_id;
+            details["oculus.app-name"] = name;
+            details["oculus.grant-name"] = policy.title;
+            details["oculus.grant-description"] = policy.description;
+            string[] capabilities = {};
+            foreach (unowned var cap in policy.capabilities) {
+                capabilities += cap + "\t" + capability_words (cap);
+            }
+            details["oculus.capabilities"] = string.joinv ("\n", capabilities);
+            details["oculus.keeps"] = policy.persist ? "yes" : "no";
+            return details;
         }
 
         /* Whether `on_behalf`, a bus name, is the app of the calling system service: its account. */
@@ -101,16 +136,70 @@ namespace AppServices {
             return yield uid_of (on_behalf);
         }
 
-        /* Approval and polkit, for `subject` doing what `policy` guards */
-        private async void allow (Manifest manifest, Policy policy, string subject, uint uid) throws Error {
+        /* Approval and polkit, for `subject` doing what `policy` guards. A `Persist=yes` policy is asked about once;
+         * with `unattended` nothing is asked at all. */
+        private async void allow (Manifest manifest, Policy policy, string subject, uint uid,
+                                  bool unattended = false) throws Error {
             var access = Access.of (manifest);
             if (manager.approvals.missing_machine (manifest.app_id, access).length > 0
                 || (uid >= 1000 && manager.approvals.missing_personal (manifest.app_id, uid, access).length > 0)) {
                 throw new ServiceError.NOT_ALLOWED ("Not approved");
             }
-            var allowed = yield authorized (subject, "%s.%s".printf (manifest.app_id, policy.name));
+            if (policy.active_only && (yield from_elsewhere (subject))) {
+                throw new ServiceError.NOT_ALLOWED ("Not authorized: only from a session at the computer");
+            }
+            var uses = policy.persist ? Access.of_policy (manifest, policy) : new string[0];
+            if (policy.persist && manager.approvals.granted (manifest.app_id, uid, policy.name, uses)) {
+                return;
+            }
+            var allowed = yield authorized (subject, "%s.%s".printf (manifest.app_id, policy.name),
+                                            prompt_details (manifest, policy), !unattended);
             if (!allowed) {
+                if (unattended) {
+                    grant_needed (uid, manifest.app_id, policy.name);
+                }
                 throw new ServiceError.NOT_ALLOWED ("Not authorized");
+            }
+            if (policy.persist) {
+                manager.approvals.grant (manifest.app_id, uid, policy.name, uses);
+            }
+        }
+
+        /* The app chose the folder, so the person is shown which, and says yes, each time */
+        private async void confirm_folder (Manifest manifest, string folder, string subject, bool unattended)
+            throws Error {
+            if (!Manifest.shareable (folder)) {
+                throw new ServiceError.NOT_ALLOWED ("Hidden folders can't be shared");
+            }
+            var name = app_name (manifest.app_id);
+            var details = new HashTable<string, string> (str_hash, str_equal);
+            details["polkit.message"] = "Share the folder %s with %s? It will be able to read and change what is in it."
+                .printf (folder, name).replace ("$(", "$ (");
+            details["oculus.app"] = manifest.app_id;
+            details["oculus.app-name"] = name;
+            details["oculus.folder"] = folder;
+            if (!(yield authorized (subject, "com.oculusdesktop.appservices.share-folder", details, !unattended))) {
+                throw new ServiceError.NOT_ALLOWED ("Not authorized");
+            }
+        }
+
+        /* polkit takes a person's services for being at the computer whenever that person is. What the app itself
+         * runs in a login session says which one: a remote one is not. */
+        private async bool from_elsewhere (string subject) {
+            try {
+                var reply = yield bus.call ("org.freedesktop.login1", "/org/freedesktop/login1",
+                                            "org.freedesktop.login1.Manager", "GetSessionByPID",
+                                            new Variant ("(u)", yield pid_of (subject)), new VariantType ("(o)"),
+                                            DBusCallFlags.NONE, -1);
+                string session;
+                reply.get ("(o)", out session);
+                var remote = yield bus.call ("org.freedesktop.login1", session, "org.freedesktop.DBus.Properties",
+                                             "Get", new Variant ("(ss)", "org.freedesktop.login1.Session", "Remote"),
+                                             new VariantType ("(v)"), DBusCallFlags.NONE, -1);
+                return remote.get_child_value (0).get_variant ().get_boolean ();
+            } catch (Error e) {
+                // Not part of any login session: a user service, or the desktop's own apps
+                return false;
             }
         }
 
@@ -133,7 +222,8 @@ namespace AppServices {
         public async void run_action (string action_name, HashTable<string, string> parameters, string on_behalf,
                                       BusName sender, out int status, out string output) throws Error {
             Manifest manifest;
-            var service = yield caller_service (sender, out manifest);
+            bool unattended;
+            var service = yield caller_service (sender, out manifest, out unattended);
             var action = manifest.action (action_name);
             var policy = action != null ? manifest.policy_allowing (service, action_name) : null;
             if (policy == null) {
@@ -146,7 +236,10 @@ namespace AppServices {
                 uid = yield app_caller (service, manifest, on_behalf);
                 subject = on_behalf;
             }
-            yield allow (manifest, policy, subject, uid);
+            yield allow (manifest, policy, subject, uid, unattended);
+            if (action.mount != "" && parameters["verb"] == "add") {
+                yield confirm_folder (manifest, parameters["folder"] ?? "", subject, unattended);
+            }
 
             var context = Runner.caller (manager.paths, manifest.app_id, uid);
             if (action.when == "boot") {
@@ -218,6 +311,106 @@ namespace AppServices {
             return Runner.cancel (manager.paths, manifest.app_id, action_name, uid);
         }
 
+        /* What the calling person, and the computer, let apps keep: JSON, one object each. An empty `policy` is what
+         * installing the app for the computer was approved with. */
+        public async string list_grants (BusName sender) throws Error {
+            var uid = yield uid_of (sender);
+            var builder = new Json.Builder ();
+            builder.begin_array ();
+            manager.approvals.each_grant (uid, (app_id, policy_name, time) => {
+                var manifest = manager.manifest (app_id);
+                var policy = manifest != null ? manifest.policy (policy_name) : null;
+                if (policy == null) {
+                    return;
+                }
+                builder.begin_object ();
+                builder.set_member_name ("app").add_string_value (app_id);
+                builder.set_member_name ("app-name").add_string_value (app_name (app_id));
+                builder.set_member_name ("policy").add_string_value (policy_name);
+                builder.set_member_name ("computer").add_boolean_value (false);
+                builder.set_member_name ("name").add_string_value (policy.title);
+                builder.set_member_name ("description").add_string_value (policy.description);
+                builder.set_member_name ("time").add_int_value (time);
+                add_capabilities (builder, policy.capabilities);
+                builder.end_object ();
+            });
+            foreach (unowned var app_id in manager.approvals.machine_apps ()) {
+                var manifest = manager.manifest (app_id);
+                if (manifest == null || manager.approvals.machine (app_id).machine.length == 0) {
+                    continue;
+                }
+                var held = new GenericSet<string> (str_hash, str_equal);
+                string[] capabilities = {};
+                foreach (unowned var s in manifest.services.data) {
+                    foreach (unowned var cap in s.capabilities) {
+                        if (held.add (cap)) {
+                            capabilities += cap;
+                        }
+                    }
+                }
+                foreach (unowned var a in manifest.actions.data) {
+                    foreach (unowned var cap in a.capabilities) {
+                        if (held.add (cap)) {
+                            capabilities += cap;
+                        }
+                    }
+                }
+                builder.begin_object ();
+                builder.set_member_name ("app").add_string_value (app_id);
+                builder.set_member_name ("app-name").add_string_value (app_name (app_id));
+                builder.set_member_name ("policy").add_string_value ("");
+                builder.set_member_name ("computer").add_boolean_value (true);
+                builder.set_member_name ("name").add_string_value ("");
+                builder.set_member_name ("description").add_string_value ("");
+                builder.set_member_name ("time").add_int_value (0);
+                add_capabilities (builder, capabilities);
+                builder.end_object ();
+            }
+            builder.end_array ();
+            return Json.to_string (builder.get_root (), false);
+        }
+
+        private static void add_capabilities (Json.Builder builder, string[] capabilities) {
+            builder.set_member_name ("capabilities").begin_array ();
+            foreach (unowned var cap in capabilities) {
+                builder.begin_object ();
+                builder.set_member_name ("id").add_string_value (cap);
+                builder.set_member_name ("words").add_string_value (capability_words (cap));
+                builder.end_object ();
+            }
+            builder.end_array ();
+        }
+
+        /* Takes back one of those, so that it is asked about again. One's own needs no password; the computer's needs
+         * an administrator. */
+        public async void revoke_grant (string app_id, string policy_name, BusName sender) throws Error {
+            var uid = yield uid_of (sender);
+            if (!GLib.Application.id_is_valid (app_id)) {
+                throw new ServiceError.FAILED ("No services for %s", app_id);
+            }
+            var manifest = manager.manifest (app_id);
+            if (policy_name == "") {
+                if (!(yield authorized (sender, "com.oculusdesktop.appservices.approve-machine"))) {
+                    throw new ServiceError.NOT_ALLOWED ("Not authorized");
+                }
+                manager.approvals.forget (app_id);
+                Runner.forget_queued (manager.paths, app_id);
+                manager.stamp (app_id);
+                yield manager.reconcile ();
+                approvals_changed ();
+                return;
+            }
+            if (!manager.approvals.revoke (app_id, uid, policy_name)) {
+                return;
+            }
+            var policy = manifest != null ? manifest.policy (policy_name) : null;
+            if (policy != null) {
+                foreach (unowned var action in policy.actions) {
+                    Runner.cancel (manager.paths, app_id, action, uid);
+                }
+            }
+        }
+
         /* What the calling person would be approving: the facts as JSON, and what is still missing */
         public async void review (string app_id, BusName sender, out string facts_json, out string[] machine,
                                   out string[] personal) throws Error {
@@ -285,6 +478,7 @@ namespace AppServices {
             if (uid >= 1000) {
                 manager.approvals.approve_user (app_id, uid, access);
             }
+            manager.stamp (app_id);
             approvals_changed ();
             manager.reconcile.begin ();
         }
@@ -305,6 +499,7 @@ namespace AppServices {
             if (user >= 1000) {
                 manager.approvals.approve_user (app_id, user, access);
             }
+            manager.stamp (app_id);
             approvals_changed ();
             manager.reconcile.begin ();
         }
@@ -320,6 +515,11 @@ namespace AppServices {
             if (lacking.length > 0) {
                 throw new ServiceError.FAILED ("%s can't be installed: this computer doesn't have %s", app_id,
                                                string.joinv (", ", lacking));
+            }
+            var refused = manager.paths.unoffered (manifest);
+            if (refused.length > 0) {
+                throw new ServiceError.FAILED ("%s can't be installed: this computer doesn't offer %s", app_id,
+                                               string.joinv (", ", refused));
             }
             // Flatpak installing for one person runs as them
             if (uid != 0) {

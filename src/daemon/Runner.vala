@@ -25,6 +25,28 @@ namespace AppServices {
             };
         }
 
+        private string real (string path, CallerContext caller) throws Error {
+            var result = path == "{store}" ? caller.store : (path == "{caller.home}" ? caller.home : path);
+            // systemd would read these as more than one path
+            if (result.contains (":") || result.contains (" ")) {
+                throw new IOError.FAILED ("%s cannot be given to an action", result);
+            }
+            return result;
+        }
+
+        /* The account the app's actions run as, which the person's folder in the store then belongs to */
+        private string own_store (Paths paths, string app_id, CallerContext caller) throws Error {
+            var name = action_account (app_id);
+            unowned var entry = Posix.getpwnam (name);
+            if (entry == null) {
+                throw new IOError.NOT_FOUND ("No account %s", name);
+            }
+            if (Posix.chown (caller.store, entry.pw_uid, entry.pw_gid) != 0) {
+                throw new IOError.FAILED ("Could not give %s to %s", caller.store, name);
+            }
+            return name;
+        }
+
         /* The command line of the transient unit for one action */
         public string[] command (Paths paths, Manifest manifest, Action action, CallerContext caller,
                                  HashTable<string, string> values) throws Error {
@@ -34,28 +56,28 @@ namespace AppServices {
             argv += "--setenv=OCULUS_CALLER_USER=" + caller.user;
             argv += "--setenv=OCULUS_CALLER_HOME=" + caller.home;
             argv += "--setenv=OCULUS_STORE=" + caller.store;
-            argv += "--property=NoNewPrivileges=yes";
             if (action.as_caller) {
                 argv += "--property=User=%u".printf (caller.uid);
-                argv += "--property=CapabilityBoundingSet=";
             } else {
-                argv += "--property=CapabilityBoundingSet=" + string.joinv (" ", action.capabilities);
+                argv += "--property=User=" + own_store (paths, manifest.app_id, caller);
             }
-            argv += "--property=RestrictAddressFamilies=AF_UNIX";
+            foreach (unowned var line in hardening (action.capabilities, action.host_mounts)) {
+                argv += "--property=" + line;
+            }
             // Nothing else may be had run with more than this unit holds (data/oculus-action.cil)
             argv += "--property=SELinuxContext=system_u:system_r:oculus_action_t:s0";
-            // Any of these gives the unit its own mounts, which nothing outside would see
+            // A root of its own gives the unit its own mounts, which nothing outside would see
             if (!action.host_mounts) {
-                argv += "--property=ProtectSystem=strict";
-                argv += "--property=PrivateTmp=yes";
-                argv += "--property=InaccessiblePaths=-/run/dbus";
-                if (!("CAP_SYS_ADMIN" in action.capabilities)) {
-                    // A new user namespace would hand it that capability inside
-                    argv += "--property=RestrictNamespaces=yes";
+                string[] read = { Path.get_dirname (paths.current (manifest.app_id)) };
+                string[] write = {};
+                foreach (unowned var path in action.read) {
+                    read += real (path, caller);
                 }
                 foreach (unowned var path in action.write) {
-                    var real = path == "{store}" ? caller.store : (path == "{caller.home}" ? caller.home : path);
-                    argv += "--property=ReadWritePaths=-" + real;
+                    write += real (path, caller);
+                }
+                foreach (unowned var line in empty_root (read, write)) {
+                    argv += "--property=" + line;
                 }
             }
             argv += "--";

@@ -9,7 +9,7 @@ Copy `meson install --destdir` output to `/root/dest` and these scripts to `/roo
 |---|---|
 | `setup.sh` | installs the host component with a throwaway signing key and a dummy app (`app.sh`) |
 | `contain.sh` | the SELinux domain of root actions: ordinary work succeeds, every way out is refused |
-| `mount.sh` | shared folders: mounted with the owner asked for, refused outside the home, gone when forgotten |
+| `mount.sh spikeu` | shared folders: mounted with the owner asked for, refused outside the home, gone when forgotten |
 | `run.sh` | services, actions, approval, refusals |
 | `gate.sh` | real installs and updates through Flatpak's deploy gate (needs the patched Flatpak in `/usr`) |
 | `personal.sh` | an app with only user services: each person allows it, and it can't be installed for one person alone (needs the patched Flatpak) |

@@ -5,4 +5,41 @@ d /var/lib/oculus-services 0755 root root -
 d /var/lib/oculus-services/approvals 0755 root root -
 d /var/lib/oculus-services/apps 0755 root root -
 d /var/lib/oculus-services/boot-queue 0700 root root -
+d /var/lib/oculus-services/generated 0755 root root -
+d /var/lib/oculus-services/pending 0755 root root -
+d /var/lib/oculus-services/schedules 0755 root root -
+d /var/lib/oculus-services/settled 0755 root root -
+# Their SELinux type (data/oculus-action.cil) on computers that had them before it
+Z /var/lib/oculus-services/apps - - - -
+Z /var/lib/oculus-services/approvals - - - -
+Z /var/lib/oculus-services/boot-queue - - - -
+Z /var/lib/oculus-services/generated - - - -
+Z /var/lib/oculus-services/pending - - - -
+Z /var/lib/oculus-services/schedules - - - -
+Z /var/lib/oculus-services/settled - - - -
 d /var/home/.oculus-store 0700 root root -
+# The root confined programs see (src/core/Units.vala). What they are given is mounted onto it.
+d /run/oculus-app-services 0700 root root -
+d /run/oculus-app-services/root 0755 root root -
+d /run/oculus-app-services/root/usr 0755 root root -
+d /run/oculus-app-services/root/etc 0755 root root -
+# Where the little of /etc they need is mounted: SELinux keeps systemd from making these itself
+d /run/oculus-app-services/root/etc/alternatives 0755 root root -
+d /run/oculus-app-services/root/etc/ld.so.conf.d 0755 root root -
+f /run/oculus-app-services/root/etc/ld.so.cache 0644 root root -
+f /run/oculus-app-services/root/etc/ld.so.conf 0644 root root -
+f /run/oculus-app-services/root/etc/passwd 0644 root root -
+f /run/oculus-app-services/root/etc/group 0644 root root -
+f /run/oculus-app-services/root/etc/nsswitch.conf 0644 root root -
+f /run/oculus-app-services/root/etc/localtime 0644 root root -
+d /run/oculus-app-services/root/var 0755 root root -
+d /run/oculus-app-services/root/run 0755 root root -
+d /run/oculus-app-services/root/proc 0555 root root -
+d /run/oculus-app-services/root/sys 0555 root root -
+d /run/oculus-app-services/root/dev 0755 root root -
+d /run/oculus-app-services/root/tmp 1777 root root -
+L /run/oculus-app-services/root/bin - - - - usr/bin
+L /run/oculus-app-services/root/sbin - - - - usr/sbin
+L /run/oculus-app-services/root/lib - - - - usr/lib
+L /run/oculus-app-services/root/lib64 - - - - usr/lib64
+L /run/oculus-app-services/root/home - - - - var/home

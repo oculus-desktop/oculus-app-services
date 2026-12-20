@@ -68,6 +68,14 @@ namespace AppServices {
         public string auth = "auth_admin";
         /* Only from a session at the computer, not over the network */
         public bool active_only = false;
+        /* The app's short name for the access, shown with its description wherever it is asked for or listed */
+        public string title = "";
+        public string title_raw = "";
+        public HashTable<string, string> title_translations = new HashTable<string, string> (str_hash, str_equal);
+        /* All that anything run under this policy may hold */
+        public string[] capabilities = {};
+        /* An administrator's password once, kept until it is removed */
+        public bool persist = false;
         public string[] actions = {};
     }
 
@@ -78,6 +86,10 @@ namespace AppServices {
         public string[] arguments = {};
         public string[] capabilities = {};
         public string[] write = {};
+        /* What it may see beside what it may write: it has nothing of the computer's it doesn't list */
+        public string[] read = {};
+        /* Commands the image offers, run by the host once the app's program has succeeded (commands.d) */
+        public string[] then = {};
         public bool as_caller;
         public bool host_mounts;
         public string when = "now";
@@ -128,7 +140,16 @@ namespace AppServices {
             "runuser", "pkexec", "systemd-run", "systemctl", "busctl", "gdbus", "flatpak", "flatpak-spawn", "ssh",
             "script", "setsid", "nohup", "nice", "timeout", "stdbuf", "tar", "rsync"
         };
-        /* Talking to these is a way out of any sandbox */
+        private const string[] RESERVED_IDS = { "org.freedesktop", "com.oculusdesktop.appservices" };
+        /* Never to be written by an app's action, whatever an image offers: what is approved and what is run */
+        private const string[] NEVER_READ = {
+            "/var/lib/oculus-services", "/etc", "/proc", "/sys", "/dev", "/run"
+        };
+        private const string[] NEVER_WRITE = {
+            "/var/lib/oculus-services", "/var/lib/flatpak", "/usr", "/boot", "/proc",
+            "/sys", "/dev", "/run"
+        };
+        /* Talking to these is a way out of any sandbox. What may be talked to at all is the image's (talk.d). */
         private const string[] FORBIDDEN_TALK = {
             "org.freedesktop.systemd1", "org.freedesktop.Flatpak", "org.freedesktop.DBus",
             "com.oculusdesktop.AppServices", "org.freedesktop.impl.portal.PermissionStore"
@@ -211,9 +232,77 @@ namespace AppServices {
             return result;
         }
 
-        public static Manifest parse (string app_id, string data) throws ManifestError {
+        /* Capabilities that make whoever holds them the computer's administrator */
+        private const string[] ADMINISTRATOR = { "CAP_SYS_ADMIN", "CAP_SETUID", "CAP_SETGID" };
+
+        /* Whether what this policy guards can do anything an administrator can */
+        public bool is_admin (Policy policy) {
+            foreach (unowned var cap in policy.capabilities) {
+                if (cap in ADMINISTRATOR) {
+                    return true;
+                }
+            }
+            foreach (unowned var name in policy.actions) {
+                var a = action (name);
+                if (a != null && a.host_mounts) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /* What has to hold for consent to mean something. An installed app from before these rules is still read
+         * without them where only its requirements matter (`strict` off). */
+        private void check_grants () throws ManifestError {
+            foreach (unowned var p in policies.data) {
+                if (p.title == "") {
+                    throw new ManifestError.INVALID ("[Policy %s] needs a Name", p.name);
+                }
+                foreach (unowned var name in p.actions) {
+                    var a = action (name);
+                    if (a == null) {
+                        continue;
+                    }
+                    foreach (unowned var cap in a.capabilities) {
+                        if (!(cap in p.capabilities)) {
+                            throw new ManifestError.INVALID ("[Policy %s] does not list %s, which %s holds", p.name,
+                                                             cap, name);
+                        }
+                    }
+                }
+                if (is_admin (p) && p.auth != "auth_admin") {
+                    throw new ManifestError.INVALID ("[Policy %s] gives an administrator's access, so Auth is "
+                                                     + "auth_admin", p.name);
+                }
+                if (p.persist && p.auth == "yes") {
+                    throw new ManifestError.INVALID ("[Policy %s] Persist keeps what was asked for, and Auth=yes "
+                                                     + "asks nothing", p.name);
+                }
+            }
+            // What runs on its own has nobody to ask
+            foreach (unowned var s in services.data) {
+                if (!s.has_activation ("timer") && !s.has_activation ("persistent")) {
+                    continue;
+                }
+                foreach (unowned var name in s.policies) {
+                    var p = policy (name);
+                    if (p != null && is_admin (p) && !p.persist) {
+                        throw new ManifestError.INVALID ("[Service %s] runs on its own, so [Policy %s] has to be "
+                                                         + "Persist=yes", s.name, name);
+                    }
+                }
+            }
+        }
+
+        public static Manifest parse (string app_id, string data, bool strict = true) throws ManifestError {
             if (!GLib.Application.id_is_valid (app_id) || app_id.contains ("..")) {
                 throw new ManifestError.INVALID ("Not an app ID: %s", app_id);
+            }
+            // The app's polkit actions are named after it, so it can't be named after the host's own
+            foreach (unowned var reserved in RESERVED_IDS) {
+                if (app_id == reserved || app_id.has_prefix (reserved + ".")) {
+                    throw new ManifestError.INVALID ("%s is a name of the system's own", app_id);
+                }
             }
             var file = new KeyFile ();
             try {
@@ -245,6 +334,9 @@ namespace AppServices {
                     throw new ManifestError.INVALID ("[Manifest] App must be %s", app_id);
                 }
                 manifest.check ();
+                if (strict) {
+                    manifest.check_grants ();
+                }
                 return manifest;
             } catch (KeyFileError e) {
                 throw new ManifestError.INVALID ("%s", e.message);
@@ -280,6 +372,18 @@ namespace AppServices {
                     foreach (unowned var argument in s.exec) {
                         if (argument.contains ("{runtime}")) {
                             throw new ManifestError.INVALID ("Service %s: {runtime} goes with Uses", s.name);
+                        }
+                    }
+                }
+                // What a service may write it may also fill with links, so nothing else is mounted from inside it
+                foreach (unowned var entry in s.paths) {
+                    foreach (unowned var other in services.data) {
+                        foreach (unowned var outer in other.paths) {
+                            if (outer.has_suffix (":rw")
+                                && entry.has_prefix (outer.substring (0, outer.length - 3) + "/")) {
+                                throw new ManifestError.INVALID ("Service %s: %s is inside a folder that can be "
+                                                                 + "written", s.name, entry);
+                            }
                         }
                     }
                 }
@@ -355,7 +459,9 @@ namespace AppServices {
             s.system_talk = list (file, group, "SystemTalk");
             foreach (var names in new string[] { string.joinv (";", s.talk), string.joinv (";", s.system_talk) }) {
                 foreach (unowned var bus in names.split (";")) {
-                    if (bus != "" && (!DBus.is_name (bus) || bus.has_prefix (":") || bus in FORBIDDEN_TALK)) {
+                    if (bus != "" && (!DBus.is_name (bus) || bus.has_prefix (":") || bus in FORBIDDEN_TALK
+                                      || bus.has_prefix ("com.oculusdesktop.Services.")
+                                      || bus == "com.oculusdesktop.AppSchedules")) {
                         throw new ManifestError.INVALID ("[%s] may not talk to %s", group, bus);
                     }
                 }
@@ -453,6 +559,20 @@ namespace AppServices {
             return true;
         }
 
+        /* Whether a folder an app asks to have shared may be offered to the person at all: nothing hidden, where keys,
+         * sign-ins and settings live, and no way round */
+        public static bool shareable (string folder) {
+            if (folder == "" || has_control (folder)) {
+                return false;
+            }
+            foreach (unowned var part in folder.split ("/")) {
+                if (part.has_prefix (".")) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         /* Whether another service of the app uses this one's sockets */
         public bool is_used (Service service) {
             foreach (unowned var s in services.data) {
@@ -534,11 +654,18 @@ namespace AppServices {
         private static void read_description (KeyFile file, string group, out string raw, out string localized,
                                               HashTable<string, string> translations)
             throws ManifestError, KeyFileError {
-            raw = file.get_string (group, "Description").strip ();
-            localized = file.get_locale_string (group, "Description").strip ();
+            read_text (file, group, "Description", 200, out raw, out localized, translations);
+        }
+
+        private static void read_text (KeyFile file, string group, string entry, int most, out string raw,
+                                       out string localized, HashTable<string, string> translations)
+            throws ManifestError, KeyFileError {
+            raw = file.get_string (group, entry).strip ();
+            localized = file.get_locale_string (group, entry).strip ();
             foreach (unowned var key in file.get_keys (group)) {
-                if (key.has_prefix ("Description[") && key.has_suffix ("]")) {
-                    translations[key.substring (12, key.length - 13)] = file.get_string (group, key).strip ();
+                if (key.has_prefix (entry + "[") && key.has_suffix ("]")) {
+                    var from = entry.length + 1;
+                    translations[key.substring (from, key.length - from - 1)] = file.get_string (group, key).strip ();
                 }
             }
             string[] texts = { raw, localized };
@@ -546,9 +673,9 @@ namespace AppServices {
                 texts += text;
             }
             foreach (unowned var text in texts) {
-                if (text == "" || text.char_count () > 200 || has_control (text)) {
-                    throw new ManifestError.INVALID ("[%s] needs a one line description of up to 200 characters",
-                                                     group);
+                if (text == "" || text.char_count () > most || has_control (text)) {
+                    throw new ManifestError.INVALID ("[%s] %s is one line of up to %d characters", group, entry,
+                                                     most);
                 }
             }
         }
@@ -591,7 +718,8 @@ namespace AppServices {
         private static Policy read_policy (KeyFile file, string group, string name)
             throws ManifestError, KeyFileError {
             check_name (name);
-            check_keys (file, group, { "Description", "Auth", "Actions", "Active" });
+            check_keys (file, group, { "Name", "Description", "Auth", "Actions", "Active", "Capabilities",
+                                       "Persist" });
             var p = new Policy () { name = name };
             read_description (file, group, out p.description_raw, out p.description, p.translations);
             p.auth = file.get_string (group, "Auth");
@@ -599,14 +727,38 @@ namespace AppServices {
                 throw new ManifestError.INVALID ("[%s] unknown Auth %s", group, p.auth);
             }
             p.active_only = boolean (file, group, "Active", false);
+            if (file.has_key (group, "Name")) {
+                read_text (file, group, "Name", 60, out p.title_raw, out p.title, p.title_translations);
+            }
+            p.capabilities = list (file, group, "Capabilities");
+            foreach (unowned var cap in p.capabilities) {
+                if (!(cap in CAPABILITIES)) {
+                    throw new ManifestError.INVALID ("[%s] capability %s is not allowed", group, cap);
+                }
+            }
+            p.persist = boolean (file, group, "Persist", false);
             p.actions = list (file, group, "Actions");
             return p;
+        }
+
+        /* {store}, {caller.home}, or a plain path that neither is nor holds one of `never` */
+        private static bool listable (string path, string[] never) {
+            if (path == "{store}" || path == "{caller.home}") {
+                return true;
+            }
+            var plain = path.has_prefix ("/") && !path.contains ("..") && !path.contains ("{") && !path.contains (" ")
+                && !path.contains (":") && !has_control (path) && path != "/";
+            foreach (unowned var other in never) {
+                plain = plain && path != other && !path.has_prefix (other + "/") && !other.has_prefix (path + "/");
+            }
+            return plain;
         }
 
         private static Action read_action (KeyFile file, string group, string name, string app_id)
             throws ManifestError, KeyFileError {
             check_name (name);
-            check_keys (file, group, { "Command", "Helper", "Arguments", "Capabilities", "Write", "As", "HostMounts",
+            check_keys (file, group, { "Command", "Helper", "Arguments", "Capabilities", "Write", "Read", "Then", "As",
+                                       "HostMounts",
                                        "When", "Stops", "Starts", "Extensions", "Mount", "Owner" });
             var a = new Action () { name = name };
             a.command = list (file, group, "Command");
@@ -614,6 +766,8 @@ namespace AppServices {
             a.arguments = list (file, group, "Arguments");
             a.capabilities = list (file, group, "Capabilities");
             a.write = list (file, group, "Write");
+            a.read = list (file, group, "Read");
+            a.then = list (file, group, "Then");
             var as = optional (file, group, "As", "root");
             if (as != "root" && as != "caller") {
                 throw new ManifestError.INVALID ("[%s] As is root or caller", group);
@@ -632,7 +786,14 @@ namespace AppServices {
             if (!a.runs_program () && !steps && a.mount == "") {
                 throw new ManifestError.INVALID ("[%s] has a Command or a Helper", group);
             }
-            if (a.mount != "" && (a.runs_program () || steps || a.capabilities.length > 0 || a.write.length > 0)) {
+            if (a.then.length > 0 && (!a.runs_program () || a.as_caller)) {
+                throw new ManifestError.INVALID ("[%s] Then follows a program run as root", group);
+            }
+            foreach (unowned var command in a.then) {
+                check_name (command);
+            }
+            if (a.mount != "" && (a.runs_program () || steps || a.capabilities.length > 0 || a.write.length > 0
+                                  || a.read.length > 0)) {
                 throw new ManifestError.INVALID ("[%s] a Mount action does nothing else", group);
             }
             if (a.helper != "") {
@@ -640,7 +801,9 @@ namespace AppServices {
             } else if (a.command.length > 0) {
                 var program = a.command[0];
                 var base_name = Path.get_basename (program);
-                if (!(program.has_prefix ("/usr/bin/") || program.has_prefix ("/usr/sbin/"))
+                // A placeholder would leave the choice of program to whoever calls
+                if (program.contains ("{")
+                    || !(program.has_prefix ("/usr/bin/") || program.has_prefix ("/usr/sbin/"))
                     || program != "/usr/%s/%s".printf (program.split ("/")[2], base_name)
                     || base_name in RUNNERS || base_name.has_prefix ("python") || base_name.has_prefix ("ld-")) {
                     throw new ManifestError.INVALID ("[%s] %s is not an allowed command", group, program);
@@ -651,6 +814,11 @@ namespace AppServices {
             }
             foreach (var argument in a.helper != "" ? a.arguments : a.command) {
                 Parameters.check_template (argument);
+                // A host command has no code to hold a path the caller chose to a folder
+                if (a.helper == "" && Regex.match_simple ("^\\{path:[a-z][a-z0-9-]*\\}$", argument)) {
+                    throw new ManifestError.INVALID ("[%s] a Command's {path:} goes under {caller.home}/ or {store}/",
+                                                     group);
+                }
             }
             foreach (unowned var cap in a.capabilities) {
                 if (!(cap in CAPABILITIES)) {
@@ -661,10 +829,13 @@ namespace AppServices {
                 throw new ManifestError.INVALID ("[%s] an action run as the caller has no capabilities", group);
             }
             foreach (unowned var path in a.write) {
-                var plain = path.has_prefix ("/") && !path.contains ("..") && !path.contains ("{")
-                    && !path.contains (" ") && !has_control (path) && path != "/";
-                if (!plain && path != "{store}" && path != "{caller.home}") {
+                if (!listable (path, NEVER_WRITE)) {
                     throw new ManifestError.INVALID ("[%s] cannot list %s as writable", group, path);
+                }
+            }
+            foreach (unowned var path in a.read) {
+                if (!listable (path, NEVER_READ)) {
+                    throw new ManifestError.INVALID ("[%s] cannot list %s as readable", group, path);
                 }
             }
             return a;

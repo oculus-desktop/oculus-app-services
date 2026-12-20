@@ -27,23 +27,30 @@ OnCalendar=hourly
 Enabled=yes
 
 [Policy snapshots]
+Name=Snapshots
 Description=Take snapshots of your home folder
-Auth=yes
+Capabilities=CAP_SYS_ADMIN;CAP_DAC_OVERRIDE;CAP_FOWNER;CAP_DAC_READ_SEARCH${1:-}
+Auth=auth_admin
+Persist=yes
 Actions=create;list;
 
 [Policy rollback]
+Name=Rollback
 Description=Roll your home folder back at restart
-Auth=auth_self
+Capabilities=CAP_SYS_ADMIN
+Auth=auth_admin
 Actions=rollback;
 
 [Action create]
 Command=/usr/bin/btrfs;subvolume;snapshot;-r;{caller.home};{store}/{id:name}
 Capabilities=CAP_SYS_ADMIN;CAP_DAC_OVERRIDE;CAP_FOWNER${1:-}
+Read={caller.home};
 Write={store};
 
 [Action list]
 Command=/usr/bin/ls;{store}
 Capabilities=CAP_DAC_READ_SEARCH
+Read={store};
 
 [Action rollback]
 Helper=libexec/rollback

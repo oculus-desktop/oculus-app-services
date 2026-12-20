@@ -107,6 +107,11 @@ namespace AppServices {
                 } catch (Error e) {
                     debug ("%s", e.message);
                 }
+                try {
+                    yield remove_accounts ();
+                } catch (Error e) {
+                    warning ("%s", e.message);
+                }
             } while (again);
             busy = false;
         }
@@ -177,11 +182,23 @@ namespace AppServices {
             FileUtils.set_contents (marker, commit);
         }
 
+        /* Brings the marks of who may run the installed version up to date */
+        public void stamp (string app_id) throws Error {
+            var running = manifest (app_id);
+            if (running != null) {
+                approvals.activate (app_id, Access.of (running));
+            }
+        }
+
         private async void activate (string app_id, string active) throws Error {
             var base_dir = Path.build_filename (paths.apps (), app_id);
             var copy = Path.build_filename (base_dir, commit_of (active));
             var manifest = yield Bundle.install (paths, app_id, Path.build_filename (active, "files"), copy);
             var access = Access.of (manifest);
+            var refused = paths.unoffered (manifest);
+            if (refused.length > 0) {
+                throw new BundleError.UNTRUSTED ("This computer doesn't offer %s", string.joinv (", ", refused));
+            }
 
             // The gate keeps an unapproved version from being deployed; this is the second check
             var missing = approvals.missing_machine (app_id, access);
@@ -212,10 +229,12 @@ namespace AppServices {
             if (FileUtils.symlink (copy, link) != 0) {
                 throw new IOError.FAILED ("Could not link %s", link);
             }
+            approvals.activate (app_id, access);
             var generator = new Generator (manifest, layout, Path.build_filename (link));
             generator.overrides = paths.saved_schedules (app_id);
             generator.generate ();
             yield replace_files (app_id, generator.output);
+            record_accounts (app_id, generator.output);
 
             foreach (unowned var s in manifest.services.data) {
                 if (!s.system || !s.available) {
@@ -234,7 +253,7 @@ namespace AppServices {
                     if (t.service != s.name) {
                         continue;
                     }
-                    var timer = "%s-%s.timer".printf (name, t.schedule);
+                    var timer = "%s_%s.timer".printf (name, t.schedule);
                     if (t.enabled) {
                         yield run ({ "systemctl", "enable", timer }, out output);
                         yield run ({ "systemctl", "restart", timer }, out output);
@@ -254,6 +273,84 @@ namespace AppServices {
             }
             foreach (unowned var name in stale) {
                 remove_tree (File.new_for_path (Path.build_filename (base_dir, name)));
+            }
+        }
+
+        /* What was made for an app, kept while it is installed, so that one whose services can't be started for now
+         * keeps its accounts and their files */
+        private string accounts_path (string app_id) {
+            return Path.build_filename (paths.state, "accounts", app_id);
+        }
+
+        private void record_accounts (string app_id, HashTable<string, string> files) throws Error {
+            var names = new GenericSet<string> (str_hash, str_equal);
+            foreach (unowned var path in files.get_keys ()) {
+                if (path.has_prefix (layout.sysusers + "/")) {
+                    Accounts.declared (files[path], names);
+                }
+            }
+            var text = new StringBuilder ();
+            names.foreach ((name) => text.append_printf ("u %s\n", name));
+            DirUtils.create_with_parents (Path.get_dirname (accounts_path (app_id)), 0755);
+            FileUtils.set_contents (accounts_path (app_id), text.str);
+        }
+
+        /* Removes the accounts and groups no installed app has any more. What they own is kept, and given to root, so
+         * that an account made later with the same number gets none of it. */
+        private async void remove_accounts () throws Error {
+            var keep = new GenericSet<string> (str_hash, str_equal);
+            foreach (unowned var folder in new string[] { layout.sysusers, Path.get_dirname (accounts_path ("x")) }) {
+                if (!FileUtils.test (folder, FileTest.IS_DIR)) {
+                    continue;
+                }
+                var dir = Dir.open (folder);
+                string? name;
+                while ((name = dir.read_name ()) != null) {
+                    string text;
+                    FileUtils.get_contents (Path.build_filename (folder, name), out text);
+                    Accounts.declared (text, keep);
+                }
+            }
+            string[] trees = {};
+            foreach (unowned var tree in new string[] { paths.store, paths.state }) {
+                if (FileUtils.test (tree, FileTest.IS_DIR)) {
+                    trees += tree;
+                }
+            }
+            string output;
+            var users = Accounts.orphaned ("/etc/passwd", keep);
+            foreach (unowned var name in users.get_keys ()) {
+                yield run ({ "pkill", "-KILL", "-U", users[name] }, out output);
+                yield give_back (trees, "-uid", users[name]);
+                if ((yield run ({ "userdel", name }, out output)) != 0) {
+                    warning ("Could not remove %s: %s", name, output.strip ());
+                }
+            }
+            var groups = Accounts.orphaned ("/etc/group", keep);
+            foreach (unowned var name in groups.get_keys ()) {
+                yield give_back (trees, "-gid", groups[name]);
+                if ((yield run ({ "groupdel", name }, out output)) != 0) {
+                    warning ("Could not remove %s: %s", name, output.strip ());
+                }
+            }
+        }
+
+        private async void give_back (string[] trees, string test, string id) throws Error {
+            if (trees.length == 0) {
+                return;
+            }
+            string[] argv = { "find" };
+            foreach (unowned var tree in trees) {
+                argv += tree;
+            }
+            // -xdev keeps out of subvolumes: a snapshot is read only, and owned by the person anyway
+            foreach (unowned var argument in new string[] { "-xdev", test, id, "-exec", "chown", "-h", "root:root",
+                                                            "{}", "+" }) {
+                argv += argument;
+            }
+            string output;
+            if ((yield run (argv, out output)) != 0) {
+                warning ("%s", output.strip ());
             }
         }
 
@@ -329,7 +426,7 @@ namespace AppServices {
             foreach (unowned var line in rules.split ("\n")) {
                 var at = line.index_of ("g:oas-dev-");
                 if (at >= 0) {
-                    groups.add (line.substring (at + 2, 16));
+                    groups.add (line.substring (at + 2, 28));
                 }
             }
         }
@@ -415,10 +512,11 @@ namespace AppServices {
             // A boot action still waiting is cancelled with the app
             Runner.forget_queued (paths, app_id);
             settle (app_id);
-            // Still installed, without services: nothing is waiting for an answer
+            // Still installed, without services: nothing is waiting for an answer, and its accounts no longer serve
             if (FileUtils.test (Path.build_filename (paths.flatpak, "app", app_id, "current"), FileTest.EXISTS)) {
                 FileUtils.unlink (paths.pending (app_id));
             }
+            FileUtils.unlink (accounts_path (app_id));
             FileUtils.unlink (paths.schedules (app_id));
             FileUtils.unlink (record_path (app_id));
             FileUtils.unlink (paths.current (app_id));

@@ -134,7 +134,7 @@ namespace AppServices {
                 }
                 string text;
                 FileUtils.get_contents (policy, out text);
-                var manifest = Manifest.parse (app_id, text);
+                var manifest = Manifest.parse (app_id, text, false);
                 var missing = assess (manifest);
                 foreach (unowned var s in manifest.services.data) {
                     if (!s.required) {

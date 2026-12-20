@@ -47,7 +47,7 @@ namespace AppServices {
 
     public string device_group (string app_id, string block) {
         var hash = Checksum.compute_for_string (ChecksumType.SHA256, app_id + "/" + block);
-        return "oas-dev-" + hash.substring (0, 8);
+        return "oas-dev-" + hash.substring (0, 20);
     }
 
     /* The rules for one block. An ACL entry rather than the node's group, so that two apps naming one device both get

@@ -22,6 +22,8 @@ namespace AppServices {
         private Layout layout = new Layout ();
         private Approvals approvals;
         private uint uid = (uint) Posix.getuid ();
+        /* What the person has been told about, so that an hourly timer says it once a session */
+        private GenericSet<string> told = new GenericSet<string> (str_hash, str_equal);
 
         public Agent (DBusConnection bus) {
             this.bus = bus;
@@ -42,7 +44,46 @@ namespace AppServices {
                     "com.oculusdesktop.AppServices", "com.oculusdesktop.AppServices", "ApprovalsChanged",
                     "/com/oculusdesktop/AppServices", null, DBusSignalFlags.NONE,
                     () => Timeout.add_seconds_once (2, () => start_approved.begin ()));
+                system_bus.signal_subscribe (
+                    "com.oculusdesktop.AppServices", "com.oculusdesktop.AppServices", "GrantNeeded",
+                    "/com/oculusdesktop/AppServices", null, DBusSignalFlags.NONE,
+                    (connection, sender, path, iface, name, parameters) => {
+                        uint32 who;
+                        string app_id, policy;
+                        parameters.get ("(uss)", out who, out app_id, out policy);
+                        if (who == uid && told.add (app_id + "/" + policy)) {
+                            tell.begin (app_id, policy);
+                        }
+                    });
             } catch (IOError e) {
+                warning ("%s", e.message);
+            }
+        }
+
+        /* Something of the app's ran on its own and needed access nobody had given it yet */
+        private async void tell (string app_id, string policy_name) {
+            var manifest = load (app_id);
+            var policy = manifest != null ? manifest.policy (policy_name) : null;
+            if (policy == null) {
+                return;
+            }
+            var name = app_id;
+            var entry = new DesktopAppInfo (app_id + ".desktop");
+            if (entry != null) {
+                name = entry.get_name ();
+            }
+            var hints = new VariantBuilder (new VariantType ("a{sv}"));
+            hints.add ("{sv}", "desktop-entry", new Variant.string (app_id));
+            string[] actions = {};
+            try {
+                yield bus.call ("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+                                "org.freedesktop.Notifications", "Notify",
+                                new Variant ("(susss^asa{sv}i)", name, 0u, app_id,
+                                             "%s needs your permission".printf (name),
+                                             "“%s” didn't run. Open %s to allow it.".printf (policy.title, name),
+                                             actions, hints, -1),
+                                null, DBusCallFlags.NONE, -1);
+            } catch (Error e) {
                 warning ("%s", e.message);
             }
         }
@@ -124,7 +165,7 @@ namespace AppServices {
         }
 
         private static string timer_name (string app_id, string service, string schedule) {
-            return "oas-%s-%s-%s.timer".printf (app_id, service, schedule);
+            return "%s_%s.timer".printf (unit_name (app_id, service), schedule);
         }
 
         /* JSON: every schedule of the calling app */
@@ -252,19 +293,19 @@ namespace AppServices {
         /* JSON: {"service.schedule": when it fires next, in seconds since 1970} for those that are on */
         public async string get_next_runs (BusName sender) throws Error {
             var manifest = yield caller (sender);
-            var prefix = "oas-%s-".printf (manifest.app_id);
+            var prefix = "oas-%s_".printf (manifest.app_id);
             var builder = new Json.Builder ();
             builder.begin_object ();
             foreach (var scope in new string[] { "--user", "--system" }) {
                 string output;
                 yield run ({ "systemctl", scope, "list-timers", "--all", "--output=json",
-                             "oas-%s-*".printf (manifest.app_id) }, out output);
+                             "oas-%s_*".printf (manifest.app_id) }, out output);
                 foreach (var element in Json.from_string (output).get_array ().get_elements ()) {
                     var timer = element.get_object ();
                     var unit = timer.get_string_member ("unit");
                     if (unit.has_prefix (prefix) && !timer.get_null_member ("next")) {
                         var name = unit.substring (prefix.length, unit.length - prefix.length - ".timer".length);
-                        var dash = name.last_index_of ("-");
+                        var dash = name.last_index_of ("_");
                         builder.set_member_name (name.substring (0, dash) + "." + name.substring (dash + 1));
                         builder.add_int_value (timer.get_int_member ("next") / 1000000);
                     }
@@ -408,6 +449,26 @@ namespace AppServices {
             }
         }
 
+        private async void stop_app (Manifest manifest) throws Error {
+            foreach (unowned var s in manifest.services.data) {
+                if (s.system) {
+                    continue;
+                }
+                var name = unit_name (manifest.app_id, s.name);
+                string output;
+                yield run ({ "systemctl", "--user", "disable", "--now", name + ".service", name + ".socket" },
+                           out output);
+                yield run ({ "systemctl", "--user", "stop", name + "@*.service", name + "_*.timer" }, out output);
+                foreach (unowned var t in manifest.timers.data) {
+                    if (t.service == s.name) {
+                        yield run ({ "systemctl", "--user", "disable", "--now", timer_name (manifest.app_id, s.name,
+                                                                                             t.schedule) },
+                                   out output);
+                    }
+                }
+            }
+        }
+
         private async void start_once () {
             try {
                 var ids = names_in (paths.apps ());
@@ -419,12 +480,16 @@ namespace AppServices {
                                 "ReloadConfig", null, null, DBusCallFlags.NONE, -1);
                 foreach (unowned var id in ids) {
                     var manifest = load (id);
-                    if (manifest == null
-                        || approvals.missing_personal (id, uid, Access.of (manifest)).length > 0) {
+                    if (manifest == null) {
+                        continue;
+                    }
+                    if (approvals.missing_personal (id, uid, Access.of (manifest)).length > 0) {
+                        // Allowed before, perhaps: a wider version must not go on running on the old answer
+                        yield stop_app (manifest);
                         continue;
                     }
                     foreach (unowned var s in manifest.services.data) {
-                        var name = "oas-%s-%s".printf (id, s.name);
+                        var name = unit_name (id, s.name);
                         if (!s.system && s.has_activation ("persistent")) {
                             yield run ({ "systemctl", "--user", "enable", "--now", name + ".service" }, out output);
                             yield run ({ "systemctl", "--user", "try-restart", name + ".service" }, out output);

@@ -21,12 +21,15 @@ Activation=dbus
 Exec=libexec/sync
 Policies=list;
 [Policy list]
+Name=Saved files
+Capabilities=CAP_DAC_READ_SEARCH${1:-}
 Description=List the app's saved files
 Auth=yes
 Actions=list;
 [Action list]
 Command=/usr/bin/ls;{store}
 Capabilities=CAP_DAC_READ_SEARCH${1:-}
+Read={store}
 P
     printf '#!/bin/sh\n' >$W/app/files/libexec/sync; chmod 755 $W/app/files/libexec/sync
     (cd $W/app/files && sha256sum share/oculus-service/policy.ini libexec/sync >share/oculus-service/files.sha256 &&

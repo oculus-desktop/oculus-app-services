@@ -51,6 +51,14 @@ namespace AppServices {
             if (status != 0) {
                 return status;
             }
+            // What insists on being root is the image's to run, never the app's program
+            foreach (unowned var name in action.then) {
+                var command = paths.host_command (name, manifest.app_id);
+                if (command == null) {
+                    throw new ServiceError.NOT_ALLOWED ("%s is not offered to %s", name, manifest.app_id);
+                }
+                yield must_run (command);
+            }
             foreach (unowned var unit in action.starts) {
                 yield must_run ({ "systemctl", "enable", "--now", unit });
             }

@@ -41,3 +41,28 @@
 (deny oculus_action_t udev_rules_t (file (write create unlink rename append setattr relabelto)))
 (deny oculus_action_t udev_rules_t (dir (write add_name remove_name)))
 (deny oculus_action_t fixed_disk_device_t (blk_file (write append)))
+; who may sign in, and as what
+(deny oculus_action_t passwd_file_t (file (write create unlink rename append setattr relabelfrom relabelto)))
+(deny oculus_action_t shadow_t (file (write create unlink rename append setattr relabelfrom relabelto)))
+; what App Services itself goes by: the verified copies of apps, what people approved, and what is queued or generated.
+; An app's own {state} directory beside them stays var_lib_t.
+(type oculus_state_t)
+(roletype object_r oculus_state_t)
+(typeattributeset file_type (oculus_state_t))
+(typeattributeset non_security_file_type (oculus_state_t))
+; the copies of apps are also what services and helpers are run from
+(type oculus_app_t)
+(roletype object_r oculus_app_t)
+(typeattributeset file_type (oculus_app_t))
+(typeattributeset non_security_file_type (oculus_app_t))
+(typeattributeset exec_type (oculus_app_t))
+(filecon "/var/lib/oculus-services/(approvals|boot-queue|generated|pending|schedules|settled)(/.*)?" any
+    (system_u object_r oculus_state_t ((s0) (s0))))
+(filecon "/var/lib/oculus-services/apps(/.*)?" any (system_u object_r oculus_app_t ((s0) (s0))))
+(typeattribute oculus_records)
+(typeattributeset oculus_records (oculus_state_t oculus_app_t))
+;  systemd follows the "current" link to run from a copy
+(allow domain oculus_records (lnk_file (read getattr)))
+(deny oculus_action_t oculus_records (file (write create unlink rename append setattr relabelfrom relabelto)))
+(deny oculus_action_t oculus_records (dir (write add_name remove_name rename rmdir relabelfrom relabelto)))
+(deny oculus_action_t oculus_records (lnk_file (create unlink rename)))
