@@ -11,6 +11,7 @@ RuntimeDirectory=oculus-app-services-bus
 RuntimeDirectoryMode=0700
 ExecStart=/usr/bin/dbus-run-session --config-file=@datadir@/oculus-app-services/bus/bus.conf -- @libexecdir@/oculus-app-servicesd
 Restart=on-failure
+SuccessExitStatus=143
 
 [Install]
 WantedBy=multi-user.target

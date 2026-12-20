@@ -70,7 +70,7 @@ def call(c, sender, path, iface, method, params, inv):
     action, value = params.unpack()
     system = Gio.bus_get_sync(Gio.BusType.SYSTEM)
     try:
-        values = {'name': value} if value else {}
+        values = dict([value.split('=', 1)]) if '=' in value else ({'name': value} if value else {})
         status, output = system.call_sync('com.oculusdesktop.AppServices', '/com/oculusdesktop/AppServices',
             'com.oculusdesktop.AppServices', 'RunAction', GLib.Variant('(sa{ss}s)', (action, values, '')),
             None, 0, 60000, None).unpack()

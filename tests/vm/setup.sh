@@ -4,7 +4,8 @@ set -eu
 bootc usroverlay >/dev/null 2>&1 || true
 systemctl stop oculus-app-servicesd oculus-app-services.path 2>/dev/null || true
 pkill -x oculus-app-serv 2>/dev/null || true; sleep 1
-cp -r /root/dest/usr/. /usr/
+# Something may have started the daemon again meanwhile: replace its program rather than write into it
+cp -r --remove-destination /root/dest/usr/. /usr/
 chcon -R -t bin_t /usr/libexec/oculus-app-services
 semodule -i /usr/share/oculus/selinux/oculus-action.cil
 systemd-tmpfiles --create oculus-app-services.conf

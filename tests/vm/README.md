@@ -13,6 +13,7 @@ Copy `meson install --destdir` output to `/root/dest` and these scripts to `/roo
 | `run.sh` | services, actions, approval, refusals |
 | `gate.sh` | real installs and updates through Flatpak's deploy gate (needs the patched Flatpak in `/usr`) |
 | `personal.sh` | an app with only user services: each person allows it, and it can't be installed for one person alone (needs the patched Flatpak) |
+| `extension.sh` | an action installs and removes an extension from an OCI remote, served by `oci.py`; a root action runs as the app is uninstalled |
 | `schedules.sh` | changing when a system service runs |
 | `devices.sh` | hardware given to a service and taken back, the socket between services, host folders, capabilities, audio, `CheckCaller` and requirements (QEMU arguments are in the script) |
 | `approvefor.sh` | a parent's approval recorded by the family service (needs Strata in `/root/strata`) |
