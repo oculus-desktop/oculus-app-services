@@ -4,6 +4,7 @@ core_lib = static_library(
     'Accounts.vala',
     'Approvals.vala',
     'Devices.vala',
+    'Downloads.vala',
     'Facts.vala',
     'Host.vala',
     'Manifest.vala',

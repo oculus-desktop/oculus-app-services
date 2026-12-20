@@ -4,6 +4,7 @@ executable(
     'main.vala',
     'Manager.vala',
     'received.c',
+    'Recovery.vala',
     'Runner.vala',
     'Service.vala',
     'Steps.vala',

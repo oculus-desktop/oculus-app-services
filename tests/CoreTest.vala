@@ -917,6 +917,26 @@ void test_system_schedules () {
     }
 }
 
+/* The metadata of the Android images, whose own download Flatpak puts at a few hundred bytes */
+void test_extra_data_size () {
+    try {
+        var one = new KeyFile ();
+        one.load_from_data ("[Runtime]\nname=a\n\n[Extra Data]\nname=image.zip\nchecksum=00\nsize=1191198089\n"
+                            + "uri=https://example.invalid/size\n", -1, KeyFileFlags.NONE);
+        assert (AppServices.Downloads.extra_data_size (one) == 1191198089);
+        var several = new KeyFile ();
+        several.load_from_data ("[Extra Data]\nname=a\nsize=10\nname1=b\nsize1=200\nsize2=3000\n", -1,
+                                KeyFileFlags.NONE);
+        assert (AppServices.Downloads.extra_data_size (several) == 3210);
+        var none = new KeyFile ();
+        none.load_from_data ("[Runtime]\nname=a\n", -1, KeyFileFlags.NONE);
+        assert (AppServices.Downloads.extra_data_size (none) == 0);
+        assert (AppServices.Downloads.extra_data_size (null) == 0);
+    } catch (Error e) {
+        Test.fail_printf ("%s", e.message);
+    }
+}
+
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/parse", test_parse);
@@ -946,5 +966,6 @@ int main (string[] args) {
     Test.add_func ("/units", test_units);
     Test.add_func ("/system-schedules", test_system_schedules);
     Test.add_func ("/approvals", test_approvals);
+    Test.add_func ("/extra-data-size", test_extra_data_size);
     return Test.run ();
 }

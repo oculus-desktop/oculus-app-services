@@ -128,28 +128,41 @@ namespace AppServices {
             var thread = new Thread<void> ("extensions", () => {
                 try {
                     var installation = new Flatpak.Installation.system ();
-                    var transaction = new Flatpak.Transaction.for_installation (installation);
-                    transaction.set_no_interaction (true);
-                    foreach (unowned var reference in refs) {
-                        var parts = reference.split ("/");
-                        var present = false;
-                        foreach (var installed in installation.list_installed_refs ()) {
-                            present = present || installed.format_ref () == reference;
+                    for (var attempt = 1; ; attempt++) {
+                        var transaction = new Flatpak.Transaction.for_installation (installation);
+                        transaction.set_no_interaction (true);
+                        foreach (unowned var reference in refs) {
+                            var parts = reference.split ("/");
+                            var present = false;
+                            foreach (var installed in installation.list_installed_refs ()) {
+                                present = present || installed.format_ref () == reference;
+                            }
+                            if (install && !present) {
+                                transaction.add_install (Paths.TRUSTED_REMOTE, reference, null);
+                            } else if (!install && present) {
+                                transaction.add_uninstall (reference);
+                            }
                         }
-                        if (install && !present) {
-                            transaction.add_install (Paths.TRUSTED_REMOTE, reference, null);
-                        } else if (!install && present) {
-                            transaction.add_uninstall (reference);
+                        transaction.ready.connect (() => {
+                            foreach (var operation in transaction.get_operations ()) {
+                                expected += operation.get_download_size () + Downloads.extra_data_size (operation.get_metadata ());
+                            }
+                            return true;
+                        });
+                        if (transaction.is_empty ()) {
+                            break;
                         }
-                    }
-                    transaction.ready.connect (() => {
-                        foreach (var operation in transaction.get_operations ()) {
-                            expected += operation.get_download_size ();
+                        try {
+                            transaction.run ();
+                            break;
+                        } catch (Error e) {
+                            if (!install || attempt > 1 || !Recovery.is_damaged_download (e)) {
+                                throw e;
+                            }
+                            warning ("%s: a saved download is damaged, so it is downloaded again: %s", app_id, e.message);
+                            Recovery.forget_downloads (installation, Paths.TRUSTED_REMOTE, refs);
+                            expected = 0;
                         }
-                        return true;
-                    });
-                    if (!transaction.is_empty ()) {
-                        transaction.run ();
                     }
                 } catch (Error e) {
                     failure = e;
@@ -162,6 +175,9 @@ namespace AppServices {
                 Source.remove (watch);
             }
             if (failure != null) {
+                // The caller is told too, but what it shows is soon gone
+                warning ("%s: %s %s: %s", app_id, install ? "installing" : "removing", string.joinv (" ", refs),
+                         failure.message);
                 throw failure;
             }
         }
