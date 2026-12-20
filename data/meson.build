@@ -2,6 +2,7 @@ libexecdir = get_option('prefix') / get_option('libexecdir') / 'oculus-app-servi
 datadir = get_option('datadir')
 conf = configuration_data()
 conf.set('libexecdir', libexecdir)
+conf.set('datadir', get_option('prefix') / datadir)
 systemunitdir = get_option('prefix') / 'lib' / 'systemd' / 'system'
 userunitdir = get_option('prefix') / 'lib' / 'systemd' / 'user'
 
@@ -23,6 +24,10 @@ if fs.exists('keys' / 'oculus-services.gpg')
     install_data('keys' / 'oculus-services.gpg', install_dir: datadir / 'oculus' / 'keys')
 endif
 # Loaded when the image is built (semodule)
+# The daemon's own session bus: it can start Flatpak's authenticator and nothing else
+configure_file(input: 'bus.conf.in', output: 'bus.conf', configuration: conf,
+    install_dir: datadir / 'oculus-app-services' / 'bus')
+install_data('org.flatpak.Authenticator.Oci.service', install_dir: datadir / 'oculus-app-services' / 'bus' / 'services')
 install_data('oculus-action.cil', install_dir: datadir / 'oculus' / 'selinux')
 install_data('oculus-app-services.tmpfiles', rename: 'oculus-app-services.conf',
              install_dir: get_option('prefix') / 'lib' / 'tmpfiles.d')

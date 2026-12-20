@@ -48,7 +48,7 @@ namespace AppServices {
             if (!action.host_mounts) {
                 argv += "--property=ProtectSystem=strict";
                 argv += "--property=PrivateTmp=yes";
-                argv += "--property=InaccessiblePaths=-/run/dbus";
+                argv += "--property=InaccessiblePaths=-/run/dbus -/run/oculus-app-services-bus";
                 if (!("CAP_SYS_ADMIN" in action.capabilities)) {
                     // A new user namespace would hand it that capability inside
                     argv += "--property=RestrictNamespaces=yes";
@@ -178,26 +178,40 @@ namespace AppServices {
             }
         }
 
-        /* An uninstall action, once for each person who has something in the app's store */
+        /* An uninstall action, once for each person who has something in the app's store. A root action of an app
+         * whose services run as their own account has nobody's store to go by, and runs once for the computer */
         public async void run_for_everyone (Paths paths, Manifest manifest, Action action) {
+            var ran = false;
             try {
                 var dir = Dir.open (Path.build_filename (paths.store, manifest.app_id));
                 string? name;
                 while ((name = dir.read_name ()) != null) {
                     uint uid;
-                    if (!uint.try_parse (name, out uid)) {
+                    if (!uint.try_parse (name, out uid) || Posix.getpwuid ((Posix.uid_t) uid) == null) {
                         continue;
                     }
-                    var context = caller (paths, manifest.app_id, uid);
-                    string output;
-                    var status = yield Steps.run (paths, manifest, action, context,
-                                                  new HashTable<string, string> (str_hash, str_equal), null, out output);
-                    if (status != 0) {
-                        warning ("%s %s failed: %s", manifest.app_id, action.name, output.strip ());
-                    }
+                    ran = true;
+                    yield run_once (paths, manifest, action, uid);
                 }
             } catch (Error e) {
                 debug ("%s", e.message);
+            }
+            if (!ran && !action.as_caller) {
+                yield run_once (paths, manifest, action, 0);
+            }
+        }
+
+        private async void run_once (Paths paths, Manifest manifest, Action action, uint uid) {
+            try {
+                var context = caller (paths, manifest.app_id, uid);
+                string output;
+                var status = yield Steps.run (paths, manifest, action, context,
+                                              new HashTable<string, string> (str_hash, str_equal), null, out output);
+                if (status != 0) {
+                    warning ("%s %s failed: %s", manifest.app_id, action.name, output.strip ());
+                }
+            } catch (Error e) {
+                warning ("%s %s: %s", manifest.app_id, action.name, e.message);
             }
         }
     }
