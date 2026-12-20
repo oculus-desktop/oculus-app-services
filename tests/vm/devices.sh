@@ -136,6 +136,20 @@ check caller-is-app bash -c '[[ $1 == "allowed 1001" ]] || { echo "$1"; false; }
 check caller-not-at-computer bash -c '[[ $1 == refused*"Not authorized"* ]] || { echo "$1"; false; }' _ "$(boxed control 2>&1)"
 check caller-unknown-policy bash -c '[[ $1 == refused* ]] || { echo "$1"; false; }' _ "$(boxed nothing 2>&1)"
 check host-caller-refused bash -c '[[ $1 == *AccessDenied* ]] || { echo "$1"; false; }' _ "$("${U[@]}" python3 /var/tmp/ask.py peek 2>&1)"
+# A person a parent has blocked the app for is refused too, and let in again when the block is lifted
+cat >/var/tmp/block.py <<'P'
+import sys, gi
+gi.require_version('Malcontent', '0')
+from gi.repository import Malcontent, Gio
+b = Malcontent.AppFilterBuilder.new()
+if sys.argv[1] == 'on':
+    b.blocklist_flatpak_ref('app/com.example.App/x86_64/master')
+Malcontent.Manager.new(Gio.bus_get_sync(Gio.BusType.SYSTEM)).set_app_filter(1001, b.end(), Malcontent.ManagerSetValueFlags.NONE, None)
+P
+python3 /var/tmp/block.py on
+check blocked-app-refused bash -c '[[ $1 == *AccessDenied* ]] || { echo "$1"; false; }' _ "$(boxed peek 2>&1)"
+python3 /var/tmp/block.py off
+check unblocked-app-admitted bash -c '[[ $1 == "allowed 1001" ]] || { echo "$1"; false; }' _ "$(boxed peek 2>&1)"
 
 # Taking an ID away takes its access back, without asking again
 app '1209:0002;' '' 2; sleep 4; approve >/dev/null; sleep 12  # a new ID is a new question

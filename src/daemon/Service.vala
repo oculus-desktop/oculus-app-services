@@ -298,10 +298,40 @@ namespace AppServices {
             var service = yield caller_service (sender, out manifest);
             var uid = yield uid_of (sender);
             Posix.Stat info;
-            if (!service.system && (Posix.stat ("/proc/%u".printf (pid), out info) != 0 || info.st_uid != uid)) {
+            if (Posix.stat ("/proc/%u".printf (pid), out info) != 0 || (!service.system && info.st_uid != uid)) {
                 return false;
             }
-            return runs_app (pid, manifest.app_id);
+            if (!runs_app (pid, manifest.app_id)) {
+                return false;
+            }
+            // A person a parent has blocked the app for may not use its services either
+            return !(yield blocked_for ((uint) info.st_uid, manifest.app_id));
+        }
+
+        /* Whether a parent's app filter (malcontent) stops the account running the app. No filter means no. */
+        private async bool blocked_for (uint uid, string app_id) {
+            try {
+                var found = yield bus.call ("org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+                                            "org.freedesktop.Accounts", "FindUserById", new Variant ("(x)", (int64) uid),
+                                            new VariantType ("(o)"), DBusCallFlags.NONE, -1);
+                var path = found.get_child_value (0).get_string ();
+                var reply = yield bus.call ("org.freedesktop.Accounts", path, "org.freedesktop.DBus.Properties", "Get",
+                                            new Variant ("(ss)", "com.endlessm.ParentalControls.AppFilter", "AppFilter"),
+                                            new VariantType ("(v)"), DBusCallFlags.NONE, -1);
+                var filter = reply.get_child_value (0).get_variant ();
+                var allow = filter.get_child_value (0).get_boolean ();
+                var prefix = "app/%s/".printf (app_id);
+                var listed = false;
+                foreach (unowned var entry in filter.get_child_value (1).get_strv ()) {
+                    if (entry.has_prefix (prefix)) {
+                        listed = true;
+                    }
+                }
+                return allow ? !listed : listed;
+            } catch (Error e) {
+                debug ("No app filter for %u: %s", uid, e.message);
+                return false;
+            }
         }
 
         private bool runs_app (uint pid, string app_id) {
