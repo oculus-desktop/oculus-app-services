@@ -42,10 +42,17 @@ namespace AppServices {
                 argv += "--property=CapabilityBoundingSet=" + string.joinv (" ", action.capabilities);
             }
             argv += "--property=RestrictAddressFamilies=AF_UNIX";
+            // Nothing else may be had run with more than this unit holds (data/oculus-action.cil)
+            argv += "--property=SELinuxContext=system_u:system_r:oculus_action_t:s0";
             // Any of these gives the unit its own mounts, which nothing outside would see
             if (!action.host_mounts) {
                 argv += "--property=ProtectSystem=strict";
                 argv += "--property=PrivateTmp=yes";
+                argv += "--property=InaccessiblePaths=-/run/dbus";
+                if (!("CAP_SYS_ADMIN" in action.capabilities)) {
+                    // A new user namespace would hand it that capability inside
+                    argv += "--property=RestrictNamespaces=yes";
+                }
                 foreach (unowned var path in action.write) {
                     var real = path == "{store}" ? caller.store : (path == "{caller.home}" ? caller.home : path);
                     argv += "--property=ReadWritePaths=-" + real;
@@ -183,9 +190,8 @@ namespace AppServices {
                     }
                     var context = caller (paths, manifest.app_id, uid);
                     string output;
-                    var argv = command (paths, manifest, action, context,
-                                        new HashTable<string, string> (str_hash, str_equal));
-                    var status = yield execute (argv, out output);
+                    var status = yield Steps.run (paths, manifest, action, context,
+                                                  new HashTable<string, string> (str_hash, str_equal), null, out output);
                     if (status != 0) {
                         warning ("%s %s failed: %s", manifest.app_id, action.name, output.strip ());
                     }

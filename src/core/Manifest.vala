@@ -62,6 +62,19 @@ namespace AppServices {
         public bool as_caller;
         public bool host_mounts;
         public string when = "now";
+        /* Done by the host service itself, so the app's own programs need no privilege for them (src/daemon/Steps.vala):
+         * units stopped before and started after, the app's extensions installed and removed, and folders the person
+         * chooses mounted at `mount`, seen there as `owner`'s */
+        public string[] stops = {};
+        public string[] starts = {};
+        public string[] extensions = {};
+        public string mount = "";
+        public string owner = "";
+
+        /* Whether there is a program of the app's, or a host command, to run */
+        public bool runs_program () {
+            return helper != "" || command.length > 0;
+        }
 
         public bool is_helper () {
             return helper != "";
@@ -181,7 +194,7 @@ namespace AppServices {
                     } else if (parts[0] == "Policy") {
                         manifest.policies.add (read_policy (file, group, parts[1]));
                     } else if (parts[0] == "Action") {
-                        manifest.actions.add (read_action (file, group, parts[1]));
+                        manifest.actions.add (read_action (file, group, parts[1], app_id));
                     } else {
                         throw new ManifestError.INVALID ("Unknown group [%s]", group);
                     }
@@ -372,11 +385,11 @@ namespace AppServices {
             return p;
         }
 
-        private static Action read_action (KeyFile file, string group, string name)
+        private static Action read_action (KeyFile file, string group, string name, string app_id)
             throws ManifestError, KeyFileError {
             check_name (name);
             check_keys (file, group, { "Command", "Helper", "Arguments", "Capabilities", "Write", "As", "HostMounts",
-                                       "When" });
+                                       "When", "Stops", "Starts", "Extensions", "Mount", "Owner" });
             var a = new Action () { name = name };
             a.command = list (file, group, "Command");
             a.helper = optional (file, group, "Helper");
@@ -393,12 +406,20 @@ namespace AppServices {
             if (!(a.when in WHENS)) {
                 throw new ManifestError.INVALID ("[%s] When is now, boot or uninstall", group);
             }
-            if ((a.command.length > 0) == (a.helper != "")) {
+            read_steps (file, group, app_id, a);
+            var steps = a.stops.length + a.starts.length + a.extensions.length > 0;
+            if (a.command.length > 0 && a.helper != "") {
                 throw new ManifestError.INVALID ("[%s] has a Command or a Helper", group);
+            }
+            if (!a.runs_program () && !steps && a.mount == "") {
+                throw new ManifestError.INVALID ("[%s] has a Command or a Helper", group);
+            }
+            if (a.mount != "" && (a.runs_program () || steps || a.capabilities.length > 0 || a.write.length > 0)) {
+                throw new ManifestError.INVALID ("[%s] a Mount action does nothing else", group);
             }
             if (a.helper != "") {
                 check_program (a.helper);
-            } else {
+            } else if (a.command.length > 0) {
                 var program = a.command[0];
                 var base_name = Path.get_basename (program);
                 if (!(program.has_prefix ("/usr/bin/") || program.has_prefix ("/usr/sbin/"))
@@ -429,6 +450,44 @@ namespace AppServices {
                 }
             }
             return a;
+        }
+
+        private static void read_steps (KeyFile file, string group, string app_id, Action a)
+            throws ManifestError, KeyFileError {
+            a.stops = list (file, group, "Stops");
+            a.starts = list (file, group, "Starts");
+            a.extensions = list (file, group, "Extensions");
+            a.mount = optional (file, group, "Mount");
+            a.owner = optional (file, group, "Owner");
+            foreach (var names in new string[] { string.joinv (";", a.stops), string.joinv (";", a.starts) }) {
+                foreach (unowned var unit in names.split (";")) {
+                    if (unit != "" && !Regex.match_simple ("^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\\.service$", unit)) {
+                        throw new ManifestError.INVALID ("[%s] %s is not a service", group, unit);
+                    }
+                }
+            }
+            foreach (unowned var extension in a.extensions) {
+                // Only parts of the app itself
+                if (!extension.has_prefix (app_id + ".") || !GLib.Application.id_is_valid (extension)) {
+                    throw new ManifestError.INVALID ("[%s] %s is not an extension of this app", group, extension);
+                }
+            }
+            if (a.mount != "") {
+                var rest = a.mount.has_prefix ("{caller.home}/") ? a.mount.substring ("{caller.home}/".length) : "";
+                if (!Parameters.valid_path (rest) || rest.contains ("{")) {
+                    throw new ManifestError.INVALID ("[%s] Mount is a folder under {caller.home}/", group);
+                }
+            }
+            if (a.owner != "" && (a.mount == "" || !Regex.match_simple ("^[0-9]{1,6}:[0-9]{1,6}$", a.owner))) {
+                throw new ManifestError.INVALID ("[%s] Owner is uid:gid, for a Mount", group);
+            }
+            var any = a.stops.length + a.starts.length + a.extensions.length > 0 || a.mount != "";
+            if (any && (optional (file, group, "As", "root") != "root" || optional (file, group, "When", "now") == "boot")) {
+                throw new ManifestError.INVALID ("[%s] the host does these as itself, and not at boot", group);
+            }
+            if (optional (file, group, "When", "now") == "uninstall" && (a.extensions.length > 0 || a.mount != "")) {
+                throw new ManifestError.INVALID ("[%s] extensions and mounts go with the app by themselves", group);
+            }
         }
 
         private static void check_name (string name) throws ManifestError {

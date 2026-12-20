@@ -5,7 +5,7 @@ conf.set('libexecdir', libexecdir)
 systemunitdir = get_option('prefix') / 'lib' / 'systemd' / 'system'
 userunitdir = get_option('prefix') / 'lib' / 'systemd' / 'user'
 
-install_data('bus-proxy', install_dir: libexecdir, install_mode: 'rwxr-xr-x')
+install_data('bus-proxy', 'app-mount', install_dir: libexecdir, install_mode: 'rwxr-xr-x')
 foreach unit : ['oculus-app-servicesd.service', 'oculus-app-services-boot.service']
     configure_file(input: unit + '.in', output: unit, configuration: conf, install_dir: systemunitdir)
 endforeach
@@ -22,5 +22,7 @@ fs = import('fs')
 if fs.exists('keys' / 'oculus-services.gpg')
     install_data('keys' / 'oculus-services.gpg', install_dir: datadir / 'oculus' / 'keys')
 endif
+# Loaded when the image is built (semodule)
+install_data('oculus-action.cil', install_dir: datadir / 'oculus' / 'selinux')
 install_data('oculus-app-services.tmpfiles', rename: 'oculus-app-services.conf',
              install_dir: get_option('prefix') / 'lib' / 'tmpfiles.d')

@@ -11,6 +11,9 @@ namespace AppServices {
         public string store = "/var/home/.oculus-store";
         public string key = "/usr/share/oculus/keys/oculus-services.gpg";
         public string os_release = "/etc/os-release";
+        /* Units an image package lets apps turn on and off (`Stops=`, `Starts=`) */
+        public string units_offered = "/usr/share/oculus-app-services/units.d";
+        public string mount_program = "/usr/libexec/oculus-app-services/app-mount";
 
         /* The one source whose apps may install services: Oculus's own remote. Its name and its address are both
          * required, since a bundle file makes a remote of its own and may give it any address. */
@@ -60,6 +63,24 @@ namespace AppServices {
                 // Nothing changed yet
             }
             return file;
+        }
+
+        /* Whether an image package offered `unit` to `app_id`: a [unit] group in units.d, naming the app or anyone */
+        public bool unit_offered (string unit, string app_id) {
+            try {
+                var dir = Dir.open (units_offered);
+                string? name;
+                while ((name = dir.read_name ()) != null) {
+                    var file = new KeyFile ();
+                    file.load_from_file (Path.build_filename (units_offered, name), KeyFileFlags.NONE);
+                    if (file.has_group (unit) && (!file.has_key (unit, "App") || file.get_string (unit, "App") == app_id)) {
+                        return true;
+                    }
+                }
+            } catch (Error e) {
+                debug ("%s", e.message);
+            }
+            return false;
         }
 
         public string boot_queue () {

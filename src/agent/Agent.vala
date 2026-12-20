@@ -439,6 +439,16 @@ namespace AppServices {
     }
 }
 
+private async void mounts (string method) {
+    try {
+        var system = yield Bus.get (BusType.SYSTEM);
+        yield system.call ("com.oculusdesktop.AppServices", "/com/oculusdesktop/AppServices",
+                           "com.oculusdesktop.AppServices", method, null, null, DBusCallFlags.NONE, 60000);
+    } catch (Error e) {
+        debug ("%s: %s", method, e.message);
+    }
+}
+
 int main (string[] args) {
     var loop = new MainLoop ();
     Bus.own_name (BusType.SESSION, "com.oculusdesktop.AppSchedules", BusNameOwnerFlags.NONE, (connection) => {
@@ -450,6 +460,12 @@ int main (string[] args) {
             loop.quit ();
             return;
         }
+        // The folders this person shares with apps are mounted while they are signed in
+        mounts.begin ("MountAll");
+        Unix.signal_add (15, () => {
+            mounts.begin ("UnmountAll", () => loop.quit ());
+            return Source.REMOVE;
+        });
         agent.start_approved.begin ();
         agent.listen.begin ();
     }, null, () => loop.quit ());

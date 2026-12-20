@@ -334,6 +334,8 @@ namespace AppServices {
                 }
             }
             yield deactivate (app_id);
+            string ignored;
+            yield run ({ paths.mount_program, "forget-app", app_id }, out ignored);
             // A boot action still waiting is cancelled with the app
             Runner.forget_queued (paths, app_id);
             settle (app_id);

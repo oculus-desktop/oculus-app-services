@@ -206,6 +206,30 @@ string cron (string expression) {
     }
 }
 
+void test_host_steps () {
+    var head = "[Manifest]\nApp=%s\n[Service s]\nType=system\nActivation=dbus\nExec=libexec/s\nPolicies=p;\n"
+                   .printf (APP) + "[Policy p]\nDescription=Set up\nAuth=auth_admin\nActions=a;\n[Action a]\n";
+    var manifest = parse (head + "Stops=x.service;\nStarts=x.service;\nExtensions=%s.Images.One;\n".printf (APP));
+    assert (!manifest.action ("a").runs_program () && manifest.programs ().length == 1);
+    var access = Access.of (manifest);
+    assert (access.machine.contains ("action:a:stops:x.service"));
+    assert (access.machine.contains ("action:a:extension:%s.Images.One".printf (APP)));
+    var said = facts (manifest);
+    assert (said.contains ("x.service") && said.contains ("Images.One") && said.contains ("\"root-commands\":false"));
+
+    manifest = parse (head + "Mount={caller.home}/.local/share/x/Shared\nOwner=1023:1023\n");
+    assert (Access.of (manifest).machine.contains ("action:a:owner:1023:1023"));
+    assert (facts (manifest).contains ("\"shares-folders\":true"));
+
+    foreach (unowned var bad in new string[] {
+            "Stops=x.timer;\n", "Stops=../x.service;\n", "Extensions=org.other.Thing;\n", "Mount=/etc\n",
+            "Mount={caller.home}/../x\n", "Mount={store}/x\n", "Owner=1023:1023\nStops=x.service;\n",
+            "Mount={caller.home}/x\nStops=x.service;\n", "Stops=x.service;\nAs=caller\n",
+            "Stops=x.service;\nWhen=boot\n", "Extensions=%s.X;\nWhen=uninstall\n".printf (APP), "" }) {
+        assert (refused (head + bad));
+    }
+}
+
 void test_cron () {
     assert_cmpstr (cron ("@hourly"), CompareOperator.EQ, "*-*-* *:00:00");
     assert_cmpstr (cron ("30 9 * * 1-5"), CompareOperator.EQ, "Mon,Tue,Wed,Thu,Fri *-*-* 09:30:00");
@@ -373,6 +397,7 @@ int main (string[] args) {
     Test.add_func ("/facts", test_facts);
     Test.add_func ("/marked-facts", test_marked_facts);
     Test.add_func ("/translations", test_translations);
+    Test.add_func ("/host-steps", test_host_steps);
     Test.add_func ("/cron", test_cron);
     Test.add_func ("/parameters", test_parameters);
     Test.add_func ("/units", test_units);

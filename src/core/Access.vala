@@ -85,10 +85,23 @@ namespace AppServices {
             foreach (unowned var a in manifest.actions.data) {
                 unowned var set = a.as_caller ? access.personal : access.machine;
                 var id = "action:" + a.name;
+                foreach (unowned var unit in a.stops) {
+                    set.add ("%s:stops:%s".printf (id, unit));
+                }
+                foreach (unowned var unit in a.starts) {
+                    set.add ("%s:starts:%s".printf (id, unit));
+                }
+                foreach (unowned var extension in a.extensions) {
+                    set.add ("%s:extension:%s".printf (id, extension));
+                }
+                if (a.mount != "") {
+                    set.add ("%s:mount:%s".printf (id, a.mount));
+                    set.add ("%s:owner:%s".printf (id, a.owner));
+                }
                 if (a.is_helper ()) {
                     set.add ("%s:helper:%s".printf (id, a.helper));
                     set.add ("%s:arguments:%s".printf (id, string.joinv (" ", a.arguments)));
-                } else {
+                } else if (a.command.length > 0) {
                     set.add ("%s:command:%s".printf (id, string.joinv (" ", a.command)));
                 }
                 foreach (unowned var cap in a.capabilities) {

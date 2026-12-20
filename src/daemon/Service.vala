@@ -25,6 +25,12 @@ namespace AppServices {
         /* Something was approved, so the user part has units to start */
         public signal void approvals_changed ();
 
+        /* How far an action's download of the app's extensions has got */
+        public signal void progress (string app_id, string action_name, uint percent);
+
+        /* Folders were mounted or unmounted for a person (`Mount=`), for whatever shows them to look again */
+        public signal void mounts_changed (uint uid);
+
         private async Variant ask_bus (string method, string sender, VariantType type) throws Error {
             return yield bus.call ("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
                                    new Variant ("(s)", sender), type, DBusCallFlags.NONE, -1);
@@ -119,15 +125,43 @@ namespace AppServices {
             }
 
             var context = Runner.caller (manager.paths, manifest.app_id, uid);
-            var argv = Runner.command (manager.paths, manifest, action, context,
-                                       parameters);
             if (action.when == "boot") {
                 Runner.queue (manager.paths, manifest.app_id, action.name, uid, parameters);
                 status = 0;
                 output = "";
                 return;
             }
-            status = yield Runner.execute (argv, out output);
+            var app_id = manifest.app_id;
+            status = yield Steps.run (manager.paths, manifest, action, context, parameters,
+                                      (percent) => progress (app_id, action.name, percent), out output);
+            if (action.mount != "" && status == 0) {
+                mounts_changed (uid);
+            }
+        }
+
+        private async void mounts (string verb, uint uid) throws Error {
+            string output;
+            if ((yield run ({ manager.paths.mount_program, verb, uid.to_string () }, out output)) != 0) {
+                throw new ServiceError.FAILED ("%s", output.strip ());
+            }
+            mounts_changed (uid);
+        }
+
+        /* A person's agent, as their session starts and ends: only ever their own folders */
+        public async void mount_all (BusName sender) throws Error {
+            yield mounts ("mount", yield uid_of (sender));
+        }
+
+        public async void unmount_all (BusName sender) throws Error {
+            yield mounts ("unmount", yield uid_of (sender));
+        }
+
+        /* For a host service that only sees what is mounted after it started */
+        public async void refresh_mounts (uint uid, BusName sender) throws Error {
+            if ((yield uid_of (sender)) != 0) {
+                throw new ServiceError.NOT_ALLOWED ("Only the computer's own services may ask this");
+            }
+            yield mounts ("refresh", uid);
         }
 
         /* Whether the process `pid`, one of the asking person's, is the app this service belongs to. A sandboxed

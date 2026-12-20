@@ -1,0 +1,360 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileCopyrightText: 2026 Oculus Desktop
+"""Folders a person shares with an app (`Mount=` in its policy). Run as root by oculus-app-servicesd:
+
+    app-mount add APP UID TARGET OWNER PATH | remove APP UID NAME | forget APP UID | list APP UID
+    app-mount mount UID | refresh UID | unmount UID | forget-app APP
+
+The folder PATH appears as TARGET/<name> in the person's home (TARGET is relative to it), its files owned there by OWNER
+(uid:gid, or the person) and on disk by the person (bindfs). The person can rearrange their own folders while root works,
+so every path is walked without following links and what is mounted is the folder that was opened, not a path looked
+up again."""
+import contextlib
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import subprocess
+import sys
+import time
+
+STORE = "/var/lib/oculus-services/mounts"
+STAGE = "/run/oculus-app-services/mounts"
+MNT_DETACH = 2
+MS_BIND = 4096
+MAX_SHARES = 16
+
+
+class Refused(Exception):
+    pass
+
+
+def walk(path, base=None):
+    """An O_PATH descriptor for a directory, refusing links anywhere on the way. `path` is absolute, or relative to
+    the descriptor `base`."""
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags) if base is None else os.dup(base)
+    try:
+        for part in path.split("/"):
+            if part in ("", "."):
+                continue
+            if part == "..":
+                raise Refused("Not a folder")
+            step = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = step
+    except OSError:
+        os.close(fd)
+        raise Refused("Not a folder")
+    except Refused:
+        os.close(fd)
+        raise
+    return fd
+
+
+@contextlib.contextmanager
+def as_account(uid, gid):
+    """Opens as the account would, so that naming a folder gets it nothing it couldn't open itself. A no-op without
+    root, which only the tests are."""
+    if os.geteuid() != 0:
+        yield
+        return
+    groups = os.getgroups()
+    os.setgroups(os.getgrouplist(pwd.getpwuid(uid).pw_name, gid))
+    os.setegid(gid)
+    os.seteuid(uid)
+    try:
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(groups)
+
+
+def open_source(path, uid):
+    """An O_PATH descriptor for a folder of the account's own."""
+    if os.geteuid() == 0:
+        with as_account(uid, pwd.getpwuid(uid).pw_gid):
+            fd = walk(path)
+    else:
+        fd = walk(path)
+    if os.fstat(fd).st_uid != uid:
+        os.close(fd)
+        raise Refused("You can only share folders you own")
+    return fd
+
+
+def within(path, parent):
+    return path == parent or path.startswith(parent.rstrip("/") + "/")
+
+
+def canonical(path, aliases):
+    """The path with the system's own links at its start followed (/home is one on Oculus). `aliases` are pairs of a
+    way of writing a folder and where it really is; nothing further along is followed."""
+    for alias, real in aliases:
+        if alias != real and within(path, alias):
+            return real + path[len(alias):]
+    return path
+
+
+def check_source(path, uid, home, target):
+    """Raises Refused unless `path` is a folder of the account's, inside their home, that may be shared to `target`."""
+    if not path.startswith("/") or os.path.normpath(path) != path or any(c in path for c in "\n\r\0"):
+        raise Refused("Not a folder")
+    if within(home, path) or not within(path, home):
+        raise Refused("Choose a folder inside your home folder, not all of it")
+    target = os.path.join(home, target)
+    if within(path, target) or within(target, path):
+        raise Refused("That folder holds the app's own files")
+    os.close(open_source(path, uid))
+
+
+def share_name(path, taken):
+    base = "".join(c for c in os.path.basename(path) if c.isprintable() and c not in '/\\:*?"<>|')
+    base = base.strip().lstrip(".")[:60] or "Folder"
+    name, number = base, 1
+    # Some of the apps' storage doesn't tell letter case apart
+    while name.lower() in {t.lower() for t in taken}:
+        number += 1
+        name = "{} {}".format(base, number)
+    return name
+
+
+def _record(app, uid):
+    return os.path.join(STORE, app, "{}.json".format(uid))
+
+
+def load(app, uid):
+    try:
+        with open(_record(app, uid)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {"target": "", "owner": "", "shares": []}
+
+
+def save(app, uid, record):
+    os.makedirs(os.path.dirname(_record(app, uid)), mode=0o700, exist_ok=True)
+    path = _record(app, uid)
+    with open(path + ".new", "w") as f:
+        json.dump(record, f)
+    os.replace(path + ".new", path)
+
+
+def apps():
+    try:
+        return sorted(os.listdir(STORE))
+    except FileNotFoundError:
+        return []
+
+
+def _bind(source, target):
+    """mount(2) itself: a descriptor's /proc/self/fd path names exactly what was opened, which util-linux's mount
+    doesn't take as a destination."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    paths = ["/proc/self/fd/{}".format(p) if isinstance(p, int) else p for p in (source, target)]
+    if libc.mount(paths[0].encode(), paths[1].encode(), None, MS_BIND, None) != 0:
+        raise OSError(ctypes.get_errno(), "Could not mount: " + os.strerror(ctypes.get_errno()))
+
+
+def _umount(fd_or_path):
+    libc = ctypes.CDLL(None, use_errno=True)
+    path = "/proc/self/fd/{}".format(fd_or_path) if isinstance(fd_or_path, int) else fd_or_path
+    return libc.umount2(path.encode(), MNT_DETACH) == 0
+
+
+def _root(home, target):
+    """The folder shares appear in, or None while the app hasn't made the one that holds it."""
+    parent, name = os.path.split(os.path.join(home, target))
+    try:
+        fd = walk(parent)
+    except Refused:
+        return None
+    return fd, name
+
+
+def _folder(parent, name, owner):
+    """Makes (if needed) and opens a folder shares appear in."""
+    try:
+        os.mkdir(name, 0o770, dir_fd=parent)
+        os.chown(name, owner[0], owner[1], dir_fd=parent, follow_symlinks=False)
+    except FileExistsError:
+        pass
+    return walk(name, parent)
+
+
+def _stage(app, uid, name):
+    return os.path.join(STAGE, str(uid), hashlib.sha256("{}/{}".format(app, name).encode()).hexdigest()[:16])
+
+
+def _unit(stage):
+    return "oas-mount-{}-{}".format(os.path.basename(os.path.dirname(stage)), os.path.basename(stage))
+
+
+def _owner(record, account):
+    if not record["owner"]:
+        return account.pw_uid, account.pw_gid
+    uid, gid = record["owner"].split(":")
+    return int(uid), int(gid)
+
+
+def mount(app, account, home, record, share):
+    found = _root(home, record["target"])
+    if found is None:
+        return
+    parent, name = found
+    owner = _owner(record, account)
+    fds = [parent]
+    try:
+        root = _folder(parent, name, owner)
+        fds.append(root)
+        target = _folder(root, share["name"], owner)
+        fds.append(target)
+        if os.fstat(target).st_dev != os.fstat(root).st_dev:
+            return  # Mounted already
+        check_source(share["path"], account.pw_uid, home, record["target"])
+        source = open_source(share["path"], account.pw_uid)
+        fds.append(source)
+        stage = _stage(app, account.pw_uid, share["name"])
+        real, view = os.path.join(stage, "source"), os.path.join(stage, "view")
+        _clear(stage)
+        os.makedirs(real, mode=0o700, exist_ok=True)
+        os.makedirs(view, mode=0o700, exist_ok=True)
+        try:
+            _bind(source, real)
+            _serve(_unit(stage), ["--force-user={}".format(owner[0]), "--force-group={}".format(owner[1]),
+                                  "--create-for-user={}".format(account.pw_uid),
+                                  "--create-for-group={}".format(account.pw_gid),
+                                  # Some apps get at files as a member of the group, not as their owner. Only what
+                                  # they see: modes on disk stay as they are
+                                  "--perms=u=rwX,g=rwX,o=", "-o", "nosuid,nodev,noexec", real, view], view)
+            _bind(view, target)
+        except Exception:
+            _clear(stage)
+            raise
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _serve(unit, arguments, view):
+    """bindfs as a unit of its own, so that it outlives whatever asked and the host service restarting."""
+    subprocess.run(["systemd-run", "--quiet", "--collect", "--unit=" + unit, "/usr/bin/bindfs", "-f", *arguments],
+                   check=True, timeout=30)
+    for _ in range(100):
+        if os.path.ismount(view):
+            return
+        time.sleep(0.05)
+    subprocess.run(["systemctl", "stop", unit], timeout=30)
+    raise OSError("The folder could not be mounted")
+
+
+def unmount(app, account, home, record, share):
+    found = _root(home, record["target"])
+    if found is not None:
+        parent, name = found
+        try:
+            root = walk(name, parent)
+            try:
+                for _ in range(8):
+                    target = walk(share["name"], root)
+                    try:
+                        if os.fstat(target).st_dev == os.fstat(root).st_dev or not _umount(target):
+                            break
+                    finally:
+                        os.close(target)
+                # Empty once unmounted; if it isn't, it stays
+                os.rmdir(share["name"], dir_fd=root)
+            finally:
+                os.close(root)
+        except (Refused, OSError):
+            pass
+        finally:
+            os.close(parent)
+    stage = _stage(app, account.pw_uid, share["name"])
+    _clear(stage)
+    subprocess.run(["systemctl", "stop", "--quiet", _unit(stage)], stderr=subprocess.DEVNULL, timeout=30)
+
+
+def _clear(stage):
+    for part in ("view", "source"):
+        path = os.path.join(stage, part)
+        while os.path.ismount(path) and _umount(path):
+            pass
+        # Never anything but an empty folder
+        if os.path.isdir(path) and not os.path.ismount(path):
+            os.rmdir(path)
+
+
+def one(command, app, account, home, arguments):
+    record = load(app, account.pw_uid)
+    shares = record["shares"]
+    if command == "add":
+        target, owner, path = arguments
+        path = canonical(path, [(account.pw_dir, home), ("/home", os.path.realpath("/home"))])
+        check_source(path, account.pw_uid, home, target)
+        record["target"], record["owner"] = target, owner
+        share = next((s for s in shares if s["path"] == path), None)
+        if share is None:
+            if len(shares) >= MAX_SHARES:
+                raise Refused("Too many shared folders")
+            share = {"path": path, "name": share_name(path, [s["name"] for s in shares])}
+            shares.append(share)
+            save(app, account.pw_uid, record)
+        mount(app, account, home, record, share)
+    elif command == "remove":
+        for share in [s for s in shares if s["name"] == arguments[0]]:
+            unmount(app, account, home, record, share)
+            shares.remove(share)
+        save(app, account.pw_uid, record)
+    elif command == "list":
+        # Also read as the text form of a GVariant, which has no surrogate escapes
+        json.dump([[s["name"], s["path"]] for s in shares], sys.stdout, ensure_ascii=False)
+    elif command in ("mount", "refresh"):
+        for share in shares:
+            # A service only sees what is mounted after it started: "refresh" is for then
+            if command == "refresh":
+                unmount(app, account, home, record, share)
+            try:
+                mount(app, account, home, record, share)
+            except (Refused, OSError, subprocess.SubprocessError) as e:
+                print("{}: {}".format(share["name"], e), file=sys.stderr)
+    elif command in ("unmount", "forget"):
+        for share in shares:
+            unmount(app, account, home, record, share)
+        if command == "forget" and shares:
+            record["shares"] = []
+            save(app, account.pw_uid, record)
+    else:
+        raise Refused("Unknown command")
+
+
+def main(argv):
+    command = argv[0]
+    os.makedirs(STAGE, mode=0o700, exist_ok=True)
+    with open(os.path.join(STAGE, "lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if command in ("mount", "refresh", "unmount"):
+            jobs = [(app, int(argv[1]), []) for app in apps() if os.path.exists(_record(app, int(argv[1])))]
+        elif command == "forget-app":
+            command = "forget"
+            app = argv[1]
+            names = os.listdir(os.path.join(STORE, app)) if app in apps() else []
+            jobs = [(app, int(n[:-5]), []) for n in names if n.endswith(".json")]
+        else:
+            jobs = [(argv[1], int(argv[2]), argv[3:])]
+        for app, uid, arguments in jobs:
+            if "/" in app or app.startswith(".") or uid < 1000:
+                raise Refused("Not an account or app that shares folders")
+            account = pwd.getpwuid(uid)
+            one(command, app, account, os.path.realpath(account.pw_dir), arguments)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except Refused as e:
+        print(e, file=sys.stderr)
+        sys.exit(2)

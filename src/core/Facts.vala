@@ -19,13 +19,26 @@ namespace AppServices {
         var commands = new GenericArray<string> ();
         var writes = new GenericSet<string> (str_hash, str_equal);
         var mounts = false;
+        var units = new GenericSet<string> (str_hash, str_equal);
+        var extensions = new GenericSet<string> (str_hash, str_equal);
+        var shares = false;
         foreach (unowned var a in manifest.actions.data) {
             if (a.as_caller) {
                 continue;
             }
+            shares = shares || a.mount != "";
+            foreach (unowned var unit in a.stops) {
+                units.add (unit);
+            }
+            foreach (unowned var unit in a.starts) {
+                units.add (unit);
+            }
+            foreach (unowned var extension in a.extensions) {
+                extensions.add (extension);
+            }
             if (a.is_helper ()) {
                 helper = true;
-            } else {
+            } else if (a.command.length > 0) {
                 command = true;
                 commands.add (string.joinv (" ", a.command));
             }
@@ -45,6 +58,13 @@ namespace AppServices {
         writes.foreach ((path) => builder.add_string_value (path));
         builder.end_array ();
         builder.set_member_name ("host-mounts").add_boolean_value (mounts);
+        builder.set_member_name ("units").begin_array ();
+        units.foreach ((unit) => builder.add_string_value (unit));
+        builder.end_array ();
+        builder.set_member_name ("extensions").begin_array ();
+        extensions.foreach ((extension) => builder.add_string_value (extension));
+        builder.end_array ();
+        builder.set_member_name ("shares-folders").add_boolean_value (shares);
 
         builder.set_member_name ("policies").begin_array ();
         foreach (unowned var p in manifest.policies.data) {
@@ -161,6 +181,17 @@ namespace AppServices {
         foreach (unowned var grant in missing) {
             if (grant.has_prefix ("action:") && grant.contains (":command:")) {
                 lines.set_string_member ("commands", "changed");
+            }
+        }
+        foreach (unowned var grant in missing) {
+            if (grant.has_prefix ("action:")) {
+                if (grant.contains (":stops:") || grant.contains (":starts:")) {
+                    lines.set_string_member ("units", "changed");
+                } else if (grant.contains (":extension:")) {
+                    lines.set_string_member ("extensions", "changed");
+                } else if (grant.contains (":mount:") || grant.contains (":owner:")) {
+                    lines.set_string_member ("shares-folders", "changed");
+                }
             }
         }
         object.set_object_member ("changed", lines);
