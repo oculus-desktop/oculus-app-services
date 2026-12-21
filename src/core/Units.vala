@@ -38,7 +38,9 @@ namespace AppServices {
             "RootDirectory=" + SKELETON, "MountAPIVFS=yes", "TemporaryFileSystem=/var:ro",
             "BindReadOnlyPaths=/usr",
             "BindReadOnlyPaths=-/etc/ld.so.cache -/etc/ld.so.conf -/etc/ld.so.conf.d -/etc/alternatives "
-            + "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/localtime",
+            + "-/etc/passwd -/etc/group -/etc/nsswitch.conf -/etc/localtime "
+            // An account systemd-homed keeps is bound to this computer's ID: without it the lookup finds nobody
+            + "-/etc/machine-id",
             // Looking up accounts systemd-homed keeps
             "BindReadOnlyPaths=-/run/systemd/userdb"
         };

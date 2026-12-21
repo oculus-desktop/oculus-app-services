@@ -32,6 +32,7 @@ f /run/oculus-app-services/root/etc/passwd 0644 root root -
 f /run/oculus-app-services/root/etc/group 0644 root root -
 f /run/oculus-app-services/root/etc/nsswitch.conf 0644 root root -
 f /run/oculus-app-services/root/etc/localtime 0644 root root -
+f /run/oculus-app-services/root/etc/machine-id 0644 root root -
 d /run/oculus-app-services/root/var 0755 root root -
 d /run/oculus-app-services/root/run 0755 root root -
 d /run/oculus-app-services/root/proc 0555 root root -
