@@ -95,6 +95,8 @@ namespace AppServices {
         var mounts = false;
         var units = new GenericSet<string> (str_hash, str_equal);
         var extensions = new GenericSet<string> (str_hash, str_equal);
+        var sysexts = new GenericSet<string> (str_hash, str_equal);
+        var owned_folders = new GenericSet<string> (str_hash, str_equal);
         var shares = false;
         // What root actions hold, and what runs as the person outside the app's sandbox
         var held = new GenericSet<string> (str_hash, str_equal);
@@ -124,6 +126,12 @@ namespace AppServices {
             }
             foreach (unowned var extension in a.extensions) {
                 extensions.add (extension);
+            }
+            if (a.sysext != "") {
+                sysexts.add (a.sysext);
+            }
+            if (a.owns != "") {
+                owned_folders.add (a.owns);
             }
             if (a.is_helper ()) {
                 helper = true;
@@ -164,6 +172,13 @@ namespace AppServices {
         builder.end_array ();
         builder.set_member_name ("extensions").begin_array ();
         extensions.foreach ((extension) => builder.add_string_value (extension));
+        builder.end_array ();
+        // Software added to the computer for everyone (system extensions), and the folders in /var/lib only this app writes
+        builder.set_member_name ("sysexts").begin_array ();
+        sysexts.foreach ((name) => builder.add_string_value (name));
+        builder.end_array ();
+        builder.set_member_name ("owned-folders").begin_array ();
+        owned_folders.foreach ((path) => builder.add_string_value (path));
         builder.end_array ();
         builder.set_member_name ("shares-folders").add_boolean_value (shares);
 
@@ -351,6 +366,10 @@ namespace AppServices {
                     lines.set_string_member ("units", "changed");
                 } else if (grant.contains (":extension:")) {
                     lines.set_string_member ("extensions", "changed");
+                } else if (grant.contains (":sysext:")) {
+                    lines.set_string_member ("sysexts", "changed");
+                } else if (grant.contains (":owns:")) {
+                    lines.set_string_member ("owned-folders", "changed");
                 } else if (grant.contains (":mount:") || grant.contains (":owner:")) {
                     lines.set_string_member ("shares-folders", "changed");
                 } else if (grant.contains (":write:")) {

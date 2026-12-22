@@ -6,6 +6,8 @@
 /* Runs an app's action in a transient unit that holds only what the action listed */
 namespace AppServices {
     namespace Runner {
+        public const string SYSEXT_DIR = "/var/lib/extensions";
+
         /* {store}: root's folder for one app and one person, outside every home */
         private string store (Paths paths, string app_id, uint uid) throws Error {
             var path = Path.build_filename (paths.store, app_id, uid.to_string ());
@@ -21,12 +23,28 @@ namespace AppServices {
                 throw new IOError.NOT_FOUND ("No account %u", uid);
             }
             return new CallerContext () {
-                uid = uid, user = entry.pw_name, home = entry.pw_dir, store = store (paths, app_id, uid)
+                uid = uid, user = entry.pw_name, home = entry.pw_dir, store = store (paths, app_id, uid),
+                app_extra = app_extra (paths, app_id)
             };
         }
 
+        /* The app's extra data as installed for everyone, found only inside Flatpak's own folder for this app: a link that
+         * leads anywhere else is no extra data */
+        public string app_extra (Paths paths, string app_id) {
+            var path = Posix.realpath (Path.build_filename (paths.flatpak, "app", app_id, "current", "active", "files", "extra"));
+            var root = Posix.realpath (Path.build_filename (paths.flatpak, "app", app_id));
+            if (path == null || root == null || !path.has_prefix (root + "/")) {
+                return "";
+            }
+            return path;
+        }
+
         private string real (string path, CallerContext caller) throws Error {
-            var result = path == "{store}" ? caller.store : (path == "{caller.home}" ? caller.home : path);
+            if (path == "{app.extra}" && caller.app_extra == "") {
+                throw new IOError.NOT_FOUND ("The app has no extra data");
+            }
+            var result = path == "{store}" ? caller.store
+                : (path == "{caller.home}" ? caller.home : (path == "{app.extra}" ? caller.app_extra : path));
             // systemd would read these as more than one path
             if (result.contains (":") || result.contains (" ")) {
                 throw new IOError.FAILED ("%s cannot be given to an action", result);
@@ -59,7 +77,12 @@ namespace AppServices {
             if (action.as_caller) {
                 argv += "--property=User=%u".printf (caller.uid);
             } else {
-                argv += "--property=User=" + own_store (paths, manifest.app_id, caller);
+                // Still given the person's folder of the store, which the account owns: root in the sandbox has no more rights
+                // than the capabilities listed
+                var account = own_store (paths, manifest.app_id, caller);
+                if (!action.root_user) {
+                    argv += "--property=User=" + account;
+                }
             }
             foreach (unowned var line in hardening (action.capabilities, action.host_mounts)) {
                 argv += "--property=" + line;
@@ -76,8 +99,19 @@ namespace AppServices {
                 foreach (unowned var path in action.write) {
                     write += real (path, caller);
                 }
+                // What the grants of its own mean: the folder it owns, and the one its system extension is made in
+                if (action.owns != "") {
+                    write += action.owns;
+                }
+                if (action.sysext != "") {
+                    write += SYSEXT_DIR;
+                }
                 foreach (unowned var line in empty_root (read, write)) {
                     argv += "--property=" + line;
+                }
+                // Root's home, where a program that insists on being root keeps its cache and log
+                if (action.root_user) {
+                    argv += "--property=BindPaths=%s:/root".printf (caller.store);
                 }
             }
             argv += "--";
@@ -221,6 +255,12 @@ namespace AppServices {
             if (!ran && !action.as_caller) {
                 yield run_once (paths, manifest, action, 0);
             }
+        }
+
+        /* An install action, for the computer: every time a version of the app is put in place, so it has to cope with being
+         * repeated. Its failure is the app's to notice (it is logged), not a reason to refuse the app. */
+        public async void run_at_install (Paths paths, Manifest manifest, Action action) {
+            yield run_once (paths, manifest, action, 0);
         }
 
         private async void run_once (Paths paths, Manifest manifest, Action action, uint uid) {

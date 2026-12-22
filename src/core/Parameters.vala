@@ -15,6 +15,8 @@ namespace AppServices {
         public string user;
         public string home;
         public string store;
+        /* The installed app's own extra data (/var/lib/flatpak/app/<id>/.../files/extra), or empty when there is none */
+        public string app_extra = "";
     }
 
     namespace Parameters {
@@ -23,7 +25,7 @@ namespace AppServices {
         public void check_template (string argument) throws ManifestError {
             var rest = argument;
             try {
-                var placeholder = new Regex ("\\{(caller\\.uid|caller\\.user|caller\\.home|store|id:[a-z][a-z0-9-]*"
+                var placeholder = new Regex ("\\{(caller\\.uid|caller\\.user|caller\\.home|app\\.extra|store|id:[a-z][a-z0-9-]*"
                                              + "|path:[a-z][a-z0-9-]*)\\}");
                 rest = placeholder.replace_literal (argument, -1, 0, "");
             } catch (RegexError e) {
@@ -81,6 +83,11 @@ namespace AppServices {
                         out.append (caller.home);
                     } else if (name == "store") {
                         out.append (caller.store);
+                    } else if (name == "app.extra") {
+                        if (caller.app_extra == "") {
+                            throw new ParameterError.INVALID ("The app has no extra data");
+                        }
+                        out.append (caller.app_extra);
                     } else {
                         var parts = name.split (":");
                         var value = values[parts[1]];

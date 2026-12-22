@@ -262,6 +262,11 @@ namespace AppServices {
                     }
                 }
             }
+            foreach (unowned var action in manifest.actions.data) {
+                if (action.when == "install") {
+                    yield Runner.run_at_install (paths, manifest, action);
+                }
+            }
             // Old copies go once nothing points at them
             var dir = Dir.open (base_dir);
             string? entry;

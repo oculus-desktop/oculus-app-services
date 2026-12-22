@@ -253,6 +253,36 @@ namespace AppServices {
             }
         }
 
+        /* The settings daemon, for a game launcher it has checked, runs the action of that app marked `OnLaunch=` for the person
+         * who is starting it. The caller is known by the program it is running, which only the image can change. */
+        public async void run_launch_action (string app_id, string action_name, BusName sender, out int status,
+                                             out string output) throws Error {
+            var pid = yield pid_of (sender);
+            var program = Posix.realpath ("/proc/%u/exe".printf (pid));
+            if (program != "/usr/bin/com.oculusdesktop.settings-daemon") {
+                throw new ServiceError.NOT_ALLOWED ("Only the settings daemon may ask this");
+            }
+            var uid = yield uid_of (sender);
+            var manifest = manager.manifest (app_id);
+            var action = manifest != null ? manifest.action (action_name) : null;
+            if (uid < 1000 || action == null || !action.on_launch) {
+                throw new ServiceError.NOT_ALLOWED ("%s has no such action", app_id);
+            }
+            Policy? policy = null;
+            foreach (unowned var p in manifest.policies.data) {
+                if (action_name in p.actions) {
+                    policy = p;
+                }
+            }
+            if (policy == null) {
+                throw new ServiceError.NOT_ALLOWED ("%s has no such action", app_id);
+            }
+            yield allow (manifest, policy, (string) sender, uid);
+            var context = Runner.caller (manager.paths, app_id, uid);
+            status = yield Steps.run (manager.paths, manifest, action, context,
+                                      new HashTable<string, string> (str_hash, str_equal), null, out output);
+        }
+
         private async void mounts (string verb, uint uid) throws Error {
             string output;
             if ((yield run ({ manager.paths.mount_program, verb, uid.to_string () }, out output)) != 0) {

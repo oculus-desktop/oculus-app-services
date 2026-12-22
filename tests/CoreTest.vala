@@ -230,6 +230,48 @@ void test_host_steps () {
     }
 }
 
+void test_system_grants () {
+    var head = "[Manifest]\nApp=%s\n[Service s]\nType=system\nActivation=dbus\nExec=libexec/s\nPolicies=p;\n"
+                   .printf (APP) + "[Policy p]\nName=P\nDescription=Set up\nAuth=auth_admin\nCapabilities=CAP_DAC_OVERRIDE;\n"
+                   + "Actions=a;\n[Action a]\nHelper=libexec/a\nCapabilities=CAP_DAC_OVERRIDE;\n";
+    var manifest = parse (head + "Sysext=example_tool\nOwns=/var/lib/example-tool\nRead={app.extra}\nArguments=x;{app.extra}/setup\n");
+    var access = Access.of (manifest);
+    assert (access.machine.contains ("action:a:sysext:example_tool"));
+    assert (access.machine.contains ("action:a:owns:/var/lib/example-tool"));
+    assert (access.machine.contains ("action:a:read:{app.extra}"));
+    var said = facts (manifest);
+    assert (said.contains ("\"sysexts\":[\"example_tool\"]") && said.contains ("\"owned-folders\":[\"/var/lib/example-tool\"]"));
+    // A new grant is a change that asks again
+    var before = Access.of (parse (head));
+    assert (Access.of (manifest).machine.length > before.machine.length);
+
+    foreach (unowned var bad in new string[] {
+            "Sysext=../x\n", "Sysext=Bad-Name\n", "Owns=/var/lib/oculus-services\n", "Owns=/var/lib/flatpak\n",
+            "Owns=/var/lib/a/b\n", "Owns=/etc/x\n", "Owns=/var/lib/..\n", "Owns=/var/lib/extensions\n", "Owns=/var/lib/{store}\n",
+            "As=caller\nSysext=x\n", "As=caller\nOwns=/var/lib/x\n", "Sysext=x\nWhen=boot\n",
+            "Write={app.extra}\n" }) {
+        if (!refused (head + bad)) {
+            error ("not refused: %s", bad);
+        }
+    }
+    assert (!refused (head + "RootUser=yes\n") && Access.of (parse (head + "RootUser=yes\n")).machine.contains ("action:a:root-user"));
+    assert (refused (head + "RootUser=yes\nAs=caller\n"));
+    // OnLaunch is for an Auth=yes policy that is not kept, run now as root
+    var launch = head.replace ("Auth=auth_admin", "Auth=yes") + "OnLaunch=yes\n";
+    assert (!refused (launch) && Access.of (parse (launch)).machine.contains ("action:a:on-launch"));
+    assert (refused (head + "OnLaunch=yes\n"));
+    assert (refused (launch + "As=caller\n") && refused (launch + "When=boot\n"));
+    assert (refused (launch.replace ("Auth=yes", "Auth=yes\nPersist=yes")));
+    // An app with nothing but what the host does when it is installed and removed has no service
+    var hooks = "[Manifest]\nApp=%s\n[Policy p]\nName=P\nDescription=Set up\nAuth=auth_admin\nCapabilities=CAP_DAC_OVERRIDE;\n".printf (APP)
+                + "Actions=a;\n[Action a]\nHelper=libexec/a\nCapabilities=CAP_DAC_OVERRIDE;\nSysext=example_tool\nWhen=install\n";
+    assert (!refused (hooks));
+    assert (refused (hooks.replace ("When=install", "When=now")));
+    assert (refused (hooks + "Mount={caller.home}/x\n"));
+    // A fixed placeholder for the app's own extra data is for reading only
+    assert (!refused (head + "Read={app.extra}\n"));
+}
+
 Platform release (string version, string have) {
     try {
         return Platform.from_list ("version " + version + "\n" + have);
@@ -967,5 +1009,6 @@ int main (string[] args) {
     Test.add_func ("/system-schedules", test_system_schedules);
     Test.add_func ("/approvals", test_approvals);
     Test.add_func ("/extra-data-size", test_extra_data_size);
+    Test.add_func ("/system-grants", test_system_grants);
     return Test.run ();
 }

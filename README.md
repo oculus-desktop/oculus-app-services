@@ -17,6 +17,12 @@ what a person approves, and Software and the parent's request list it.
 | Key | The host | Limits |
 |---|---|---|
 | `Stops=`, `Starts=` | stops and disables units before the program runs, enables and starts them after | only units an image package offers in `/usr/share/oculus-app-services/units.d` |
+| `Sysext=<name>` | lets the action's program make `/var/lib/extensions/<name>.raw` (and nothing else in that folder); the host then runs `systemd-sysext refresh`. It adds software to the whole computer, so it is its own approval | the name is the app's own choice, `[a-z][a-z0-9_]*` |
+| `Owns=/var/lib/<name>` | a system folder, directly under `/var/lib`, that only this app's actions write, made by the host | not an oculus, flatpak, systemd or similar folder, and not one the image offers |
+| `Read={app.extra}` | the app's own downloaded (extra) data, read-only: the signed copies hold none of it | read only |
+| `RootUser=yes` | the program runs as uid 0 of its own sandbox, not as the app's account, for a program that refuses to run as anyone else. Only the capabilities listed; `/root` is the person's folder of the store | not as the caller |
+| `OnLaunch=yes` | the settings daemon (and only it) runs the action as root for the person starting the app, when the app is one of the game launchers it knows (`RunLaunchAction`); the policy is `Auth=yes`, not `Persist` | for what each person needs once, such as being let in to a shared service |
+| `When=install` | the host runs the action as root each time a version of the app is put in place (so it has to cope with repeats); an app with only `install` and `uninstall` actions needs no service | its own program, no caller: `{caller.uid}` is 0 |
 | `Extensions=` | installs or removes the app's own Flatpak extensions, chosen by the `install` and `remove` parameters, and reports progress (`Progress` signal) | declared by the installed app, from the Oculus remote |
 | `Mount=`, `Owner=` | mounts folders a person chooses into a folder in their home, seen as `Owner`'s; an action of its own, with the `verb` parameter `add`, `remove`, `list` or `forget` | the person's own folders inside their home; `nosuid,nodev,noexec`; needs `bindfs` |
 

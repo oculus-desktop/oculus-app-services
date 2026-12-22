@@ -36,6 +36,7 @@ namespace AppServices {
             if (install.length > 0) {
                 yield transact (paths, manifest.app_id, install, true, progress);
             }
+            var before = prepare_system_grants (paths, manifest, action);
             var status = 0;
             if (action.runs_program ()) {
                 // What chose the extensions is the host's to use, not an argument of the program
@@ -50,6 +51,14 @@ namespace AppServices {
             }
             if (status != 0) {
                 return status;
+            }
+            // The system extension the program made is root's, and is merged before anything else is started
+            if (action.sysext != "") {
+                yield merge_system_extension (paths, action, before);
+            }
+            // An uninstall action that owns a folder leaves it empty: the folder goes with the app
+            if (action.when == "uninstall" && action.owns != "") {
+                Posix.rmdir (action.owns);
             }
             // What insists on being root is the image's to run, never the app's program
             foreach (unowned var name in action.then) {
@@ -72,6 +81,126 @@ namespace AppServices {
             }
             return 0;
         }
+
+        /* What is in the folder of system extensions, except the one the action may make: name, size and time */
+        private string[] others_in_system_extensions (Action action) {
+            string[] found = {};
+            try {
+                var dir = Dir.open (Runner.SYSEXT_DIR);
+                string? name;
+                while ((name = dir.read_name ()) != null) {
+                    if (name == action.sysext + ".raw") {
+                        continue;
+                    }
+                    Posix.Stat info;
+                    if (Posix.lstat (Path.build_filename (Runner.SYSEXT_DIR, name), out info) == 0) {
+                        found += "%s:%lld:%lld:%u".printf (name, (int64) info.st_size, (int64) info.st_mtime, (uint) info.st_mode);
+                    }
+                }
+            } catch (FileError e) {
+                // Nothing of anyone's is there
+            }
+            string[] sorted = found;
+            qsort_with_data<string> (sorted, sizeof (string), (a, b) => strcmp (a, b));
+            return sorted;
+        }
+
+        /* The folder the action owns, made for the account it runs as; and the state of the folder of system extensions,
+         * which only the app's own extension may change */
+        private string[] prepare_system_grants (Paths paths, Manifest manifest, Action action) throws Error {
+            if (action.owns != "") {
+                if (DirUtils.create_with_parents (action.owns, 0755) != 0) {
+                    throw new IOError.FAILED ("Could not create %s", action.owns);
+                }
+                unowned var account = Posix.getpwnam (action_account (manifest.app_id));
+                if (account != null) {
+                    Posix.chown (action.owns, account.pw_uid, account.pw_gid);
+                }
+            }
+            if (action.sysext == "") {
+                return {};
+            }
+            if (DirUtils.create_with_parents (Runner.SYSEXT_DIR, 0755) != 0) {
+                throw new IOError.FAILED ("Could not create %s", Runner.SYSEXT_DIR);
+            }
+            return others_in_system_extensions (action);
+        }
+
+        private async void merge_system_extension (Paths paths, Action action, string[] before) throws Error {
+            var after = others_in_system_extensions (action);
+            if (string.joinv ("\n", after) != string.joinv ("\n", before)) {
+                throw new ServiceError.FAILED ("%s changed system extensions that are not its own", action.name);
+            }
+            var image = Path.build_filename (Runner.SYSEXT_DIR, action.sysext + ".raw");
+            // The units it brought are kept in step: stopped before they go (a socket that outlives its unit file stays
+            // listening for nothing), restarted once a new image is in place
+            var units_file = Path.build_filename (paths.state, "sysext-units", action.sysext);
+            string known = "";
+            try {
+                FileUtils.get_contents (units_file, out known);
+            } catch (FileError e) {
+                // Nothing was merged before
+            }
+            string ignored;
+            foreach (unowned var unit in known.split ("\n")) {
+                if (Regex.match_simple ("^[A-Za-z0-9_.@-]+\\.(socket|service)$", unit)) {
+                    yield AppServices.run ({ "systemctl", "stop", unit }, out ignored);
+                }
+            }
+            Posix.Stat info;
+            if (Posix.lstat (image, out info) == 0) {
+                if (!Posix.S_ISREG (info.st_mode)) {
+                    throw new ServiceError.FAILED ("%s is not a plain file", image);
+                }
+                // Root's, as systemd-sysext wants every image
+                Posix.chown (image, 0, 0);
+                Posix.chmod (image, 0644);
+                var units = yield label_system_extension (image, action.sysext);
+                DirUtils.create_with_parents (Path.get_dirname (units_file), 0755);
+                FileUtils.set_contents (units_file, string.joinv ("\n", units));
+                yield must_run ({ "systemd-sysext", "refresh", "--always-refresh=yes" });
+                foreach (unowned var unit in units) {
+                    if (unit.has_suffix (".socket")) {
+                        yield AppServices.run ({ "systemctl", "restart", unit }, out ignored);
+                    }
+                }
+                return;
+            }
+            FileUtils.unlink (units_file);
+            yield must_run ({ "systemd-sysext", "refresh", "--always-refresh=yes" });
+        }
+
+        /* What the program made carries the labels of the place it made them in (a private /tmp), which the system would refuse
+         * to read as its own units and programs. They are given the labels their paths have on the system. */
+        private async string[] label_system_extension (string image, string name_prefix) throws Error {
+            const string MOUNT = "/run/oculus-app-services/sysext-label";
+            DirUtils.create_with_parents (MOUNT, 0700);
+            yield must_run ({ "mount", "-o", "loop,rw,nosuid,nodev", image, MOUNT });
+            string output;
+            var status = yield AppServices.run ({ "setfiles", "-r", MOUNT, "-F", FILE_CONTEXTS, MOUNT }, out output);
+            // The units that come with it
+            string[] units = {};
+            try {
+                var dir = Dir.open (Path.build_filename (MOUNT, "usr", "lib", "systemd", "system"));
+                string? name;
+                while ((name = dir.read_name ()) != null) {
+                    // Only units named for the extension are the app's to have started and stopped
+                    if (name.has_prefix (name_prefix + ".") && (name.has_suffix (".socket") || name.has_suffix (".service"))) {
+                        units += name;
+                    }
+                }
+            } catch (FileError e) {
+                // No units
+            }
+            string ignored;
+            yield AppServices.run ({ "umount", MOUNT }, out ignored);
+            if (status != 0) {
+                throw new ServiceError.FAILED ("Could not label %s: %s", image, output.strip ());
+            }
+            return units;
+        }
+
+        private const string FILE_CONTEXTS = "/etc/selinux/targeted/contexts/files/file_contexts";
 
         /* The extensions a caller named, each one the action lists */
         private string[] chosen (Action action, string? names) throws Error {

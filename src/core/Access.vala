@@ -148,6 +148,12 @@ namespace AppServices {
                 foreach (unowned var extension in a.extensions) {
                     set.add ("%s:extension:%s".printf (id, extension));
                 }
+                if (a.sysext != "") {
+                    set.add ("%s:sysext:%s".printf (id, a.sysext));
+                }
+                if (a.owns != "") {
+                    set.add ("%s:owns:%s".printf (id, a.owns));
+                }
                 if (a.mount != "") {
                     set.add ("%s:mount:%s".printf (id, a.mount));
                     set.add ("%s:owner:%s".printf (id, a.owner));
@@ -169,6 +175,12 @@ namespace AppServices {
                 }
                 foreach (unowned var name in a.then) {
                     set.add ("%s:then:%s".printf (id, name));
+                }
+                if (a.on_launch) {
+                    set.add (id + ":on-launch");
+                }
+                if (a.root_user) {
+                    set.add (id + ":root-user");
                 }
                 if (!a.as_caller) {
                     set.add (id + ":as-root");

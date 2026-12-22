@@ -91,6 +91,13 @@ namespace AppServices {
         /* Commands the image offers, run by the host once the app's program has succeeded (commands.d) */
         public string[] then = {};
         public bool as_caller;
+        /* Run as uid 0 of its own sandbox rather than as the app's account, for a program that refuses anyone else. It holds
+         * only the capabilities listed, in the same empty root, so it is no more than the account with them (and with
+         * /root being a folder of the person's store). */
+        public bool root_user;
+        /* The settings daemon may run it for the person who starts the app (an action of a policy with Auth=yes), for something
+         * that has to be done again for each person the first time they use the app: it adds nothing else the app can do */
+        public bool on_launch;
         public bool host_mounts;
         public string when = "now";
         /* Done by the host service itself, so the app's own programs need no privilege for them (src/daemon/Steps.vala):
@@ -101,6 +108,11 @@ namespace AppServices {
         public string[] extensions = {};
         public string mount = "";
         public string owner = "";
+        /* A system extension (/var/lib/extensions/<name>.raw) the program makes, which the host then merges. Adds software to
+         * the computer for everyone, so it is a grant of its own */
+        public string sysext = "";
+        /* A folder directly under /var/lib that only this app writes: the one place its program may keep files there */
+        public string owns = "";
 
         /* Whether there is a program of the app's, or a host command, to run */
         public bool runs_program () {
@@ -115,7 +127,7 @@ namespace AppServices {
     public class Manifest : Object {
         public const string[] ACTIVATIONS = { "persistent", "socket", "dbus", "timer" };
         public const string[] AUTHS = { "auth_admin", "auth_self", "auth_self_keep", "yes" };
-        public const string[] WHENS = { "now", "boot", "uninstall" };
+        public const string[] WHENS = { "now", "boot", "install", "uninstall" };
         public const string[] CAPABILITIES = {
             "CAP_SYS_ADMIN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_CHOWN", "CAP_SETUID",
             "CAP_SETGID", "CAP_NET_ADMIN", "CAP_NET_BIND_SERVICE"
@@ -263,6 +275,10 @@ namespace AppServices {
                     if (a == null) {
                         continue;
                     }
+                    if (a.on_launch && (p.auth != "yes" || p.persist || a.as_caller || a.when != "now")) {
+                        throw new ManifestError.INVALID ("[Policy %s] %s runs when the app starts, so the policy is Auth=yes, not Persist, and the "
+                                                         + "action is run now as root", p.name, name);
+                    }
                     foreach (unowned var cap in a.capabilities) {
                         if (!(cap in p.capabilities)) {
                             throw new ManifestError.INVALID ("[Policy %s] does not list %s, which %s holds", p.name,
@@ -344,7 +360,12 @@ namespace AppServices {
         }
 
         private void check () throws ManifestError {
-            if (services.length == 0) {
+            // An app may have only what the host does for it when it is installed and removed (When=install, When=uninstall)
+            var hooks = false;
+            foreach (unowned var a in actions.data) {
+                hooks = hooks || a.when == "install" || a.when == "uninstall";
+            }
+            if (services.length == 0 && !hooks) {
                 throw new ManifestError.INVALID ("No services");
             }
             foreach (unowned var s in services.data) {
@@ -743,7 +764,7 @@ namespace AppServices {
 
         /* {store}, {caller.home}, or a plain path that neither is nor holds one of `never` */
         private static bool listable (string path, string[] never) {
-            if (path == "{store}" || path == "{caller.home}") {
+            if (path == "{store}" || path == "{caller.home}" || path == "{app.extra}") {
                 return true;
             }
             var plain = path.has_prefix ("/") && !path.contains ("..") && !path.contains ("{") && !path.contains (" ")
@@ -758,8 +779,8 @@ namespace AppServices {
             throws ManifestError, KeyFileError {
             check_name (name);
             check_keys (file, group, { "Command", "Helper", "Arguments", "Capabilities", "Write", "Read", "Then", "As",
-                                       "HostMounts",
-                                       "When", "Stops", "Starts", "Extensions", "Mount", "Owner" });
+                                       "HostMounts", "RootUser", "OnLaunch",
+                                       "When", "Stops", "Starts", "Extensions", "Mount", "Owner", "Sysext", "Owns" });
             var a = new Action () { name = name };
             a.command = list (file, group, "Command");
             a.helper = optional (file, group, "Helper");
@@ -774,11 +795,17 @@ namespace AppServices {
             }
             a.as_caller = as == "caller";
             a.host_mounts = boolean (file, group, "HostMounts", false);
+            a.root_user = boolean (file, group, "RootUser", false);
+            a.on_launch = boolean (file, group, "OnLaunch", false);
+            if (a.root_user && (a.as_caller || a.host_mounts || a.mount != "")) {
+                throw new ManifestError.INVALID ("[%s] RootUser is for the app's own program, not as the caller or with mounts", group);
+            }
             a.when = optional (file, group, "When", "now");
             if (!(a.when in WHENS)) {
-                throw new ManifestError.INVALID ("[%s] When is now, boot or uninstall", group);
+                throw new ManifestError.INVALID ("[%s] When is now, boot, install or uninstall", group);
             }
             read_steps (file, group, app_id, a);
+            read_system_grants (file, group, a);
             var steps = a.stops.length + a.starts.length + a.extensions.length > 0;
             if (a.command.length > 0 && a.helper != "") {
                 throw new ManifestError.INVALID ("[%s] has a Command or a Helper", group);
@@ -793,7 +820,7 @@ namespace AppServices {
                 check_name (command);
             }
             if (a.mount != "" && (a.runs_program () || steps || a.capabilities.length > 0 || a.write.length > 0
-                                  || a.read.length > 0)) {
+                                  || a.read.length > 0 || a.sysext != "" || a.owns != "")) {
                 throw new ManifestError.INVALID ("[%s] a Mount action does nothing else", group);
             }
             if (a.helper != "") {
@@ -829,7 +856,7 @@ namespace AppServices {
                 throw new ManifestError.INVALID ("[%s] an action run as the caller has no capabilities", group);
             }
             foreach (unowned var path in a.write) {
-                if (!listable (path, NEVER_WRITE)) {
+                if (path == "{app.extra}" || !listable (path, NEVER_WRITE)) {
                     throw new ManifestError.INVALID ("[%s] cannot list %s as writable", group, path);
                 }
             }
@@ -839,6 +866,34 @@ namespace AppServices {
                 }
             }
             return a;
+        }
+
+        /* Sysext= and Owns=: what a program of the app may leave on the computer beyond its own folder */
+        private static void read_system_grants (KeyFile file, string group, Action a) throws ManifestError, KeyFileError {
+            a.sysext = optional (file, group, "Sysext");
+            a.owns = optional (file, group, "Owns");
+            if (a.sysext != "") {
+                if (!Regex.match_simple ("^[a-z][a-z0-9_]{0,39}$", a.sysext)) {
+                    throw new ManifestError.INVALID ("[%s] Sysext is the name of a system extension, such as example_tool", group);
+                }
+                if (a.as_caller || !a.runs_program () || a.when == "boot") {
+                    throw new ManifestError.INVALID ("[%s] Sysext follows a program run as root, now, at install or at uninstall", group);
+                }
+            }
+            if (a.owns != "") {
+                if (!Regex.match_simple ("^/var/lib/[a-z][a-z0-9_.-]{0,63}$", a.owns)) {
+                    throw new ManifestError.INVALID ("[%s] Owns is a folder directly under /var/lib/, not %s", group, a.owns);
+                }
+                // Nothing of the computer's own (oculus*, flatpak, systemd*, ...) and no name that could be mistaken for one
+                foreach (unowned var never in NEVER_WRITABLE) {
+                    if (a.owns == never || a.owns.has_prefix (never + "/") || a.owns.has_prefix (never + "-")) {
+                        throw new ManifestError.INVALID ("[%s] %s is not a folder an app may own", group, a.owns);
+                    }
+                }
+                if (a.as_caller || !a.runs_program ()) {
+                    throw new ManifestError.INVALID ("[%s] Owns follows a program run as root", group);
+                }
+            }
         }
 
         private static void read_steps (KeyFile file, string group, string app_id, Action a)
@@ -873,6 +928,9 @@ namespace AppServices {
             var any = a.stops.length + a.starts.length + a.extensions.length > 0 || a.mount != "";
             if (any && (optional (file, group, "As", "root") != "root" || optional (file, group, "When", "now") == "boot")) {
                 throw new ManifestError.INVALID ("[%s] the host does these as itself, and not at boot", group);
+            }
+            if (optional (file, group, "When", "now") == "install" && (a.as_caller || a.mount != "" || a.extensions.length > 0)) {
+                throw new ManifestError.INVALID ("[%s] an action at install is the app's own, as root", group);
             }
             if (optional (file, group, "When", "now") == "uninstall" && (a.extensions.length > 0 || a.mount != "")) {
                 throw new ManifestError.INVALID ("[%s] extensions and mounts go with the app by themselves", group);

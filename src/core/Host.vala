@@ -144,11 +144,15 @@ namespace AppServices {
                 }
                 // What may be written may be read
                 foreach (unowned var path in a.read) {
-                    if (path != "{store}" && path != "{caller.home}"
+                    if (path != "{store}" && path != "{caller.home}" && path != "{app.extra}"
                         && !offered (writable_offered, path, id, "When", a.when)
                         && !offered (readable_offered, path, id)) {
                         result += "reading %s".printf (path);
                     }
+                }
+                // A folder only this app owns may not be one that the image offers to anyone, or that is anyone's own
+                if (a.owns != "" && offered (writable_offered, a.owns, id)) {
+                    result += "owning %s, which the image offers".printf (a.owns);
                 }
                 foreach (unowned var name in a.then) {
                     if (host_command (name, id) == null) {
