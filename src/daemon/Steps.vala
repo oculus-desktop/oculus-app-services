@@ -135,25 +135,20 @@ namespace AppServices {
             // The units it brought are kept in step: stopped before they go (a socket that outlives its unit file stays
             // listening for nothing), restarted once a new image is in place
             var units_file = Path.build_filename (paths.state, "sysext-units", action.sysext);
-            string known = "";
-            try {
-                FileUtils.get_contents (units_file, out known);
-            } catch (FileError e) {
-                // Nothing was merged before
-            }
+            var known = recorded_units (units_file);
             string ignored;
             Posix.Stat info;
             var present = Posix.lstat (image, out info) == 0;
             // Nothing new: merging again would strand every program that is running on the old /usr
             if (present && paths.extension_merged (action.sysext, image)) {
-                foreach (unowned var unit in known.split ("\n")) {
+                foreach (unowned var unit in known) {
                     if (unit.has_suffix (".socket")) {
                         yield AppServices.run ({ "systemctl", "start", unit }, out ignored);
                     }
                 }
                 return;
             }
-            foreach (unowned var unit in known.split ("\n")) {
+            foreach (unowned var unit in known) {
                 if (Regex.match_simple ("^[A-Za-z0-9_.@-]+\\.(socket|service)$", unit)) {
                     yield AppServices.run ({ "systemctl", "stop", unit }, out ignored);
                 }
@@ -213,6 +208,18 @@ namespace AppServices {
                 throw new ServiceError.FAILED ("Could not label %s: %s", image, output.strip ());
             }
             return units;
+        }
+
+        /* The units a sysext brought when it was last merged, one a line; none when it never was (the file is not there) */
+        public string[] recorded_units (string file) {
+            string content;
+            try {
+                FileUtils.get_contents (file, out content);
+            } catch (FileError e) {
+                // The out argument is left unset on an error, so there is nothing to split
+                return {};
+            }
+            return content.split ("\n");
         }
 
         private const string FILE_CONTEXTS = "/etc/selinux/targeted/contexts/files/file_contexts";

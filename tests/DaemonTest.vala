@@ -788,6 +788,20 @@ void test_features () {
     test_bus.down ();
 }
 
+/* A sysext that was never merged has no list of units: that is none, not a string to split (it logged an assertion) */
+void test_recorded_units () {
+    var dir = DirUtils.make_tmp ("units-XXXXXX");
+    var file = Path.build_filename (dir, "easyanticheat_eos");
+    assert (Steps.recorded_units (file).length == 0);
+    FileUtils.set_contents (file, "a.socket\nb.service\n");
+    var units = Steps.recorded_units (file);
+    assert (units.length == 3 && units[0] == "a.socket" && units[1] == "b.service" && units[2] == "");
+    FileUtils.set_contents (file, "");
+    assert (Steps.recorded_units (file).length == 0);
+    FileUtils.unlink (file);
+    DirUtils.remove (dir);
+}
+
 int main (string[] args) {
     Test.init (ref args);
     original_path = Environment.get_variable ("PATH");
@@ -796,6 +810,7 @@ int main (string[] args) {
     add_case ("devices", "nodes", test_device_nodes);
     add_case ("steps", "extension-not-listed", test_extension_not_listed);
     add_case ("steps", "mount", test_mount);
+    add_case ("steps", "recorded-units", test_recorded_units);
     add_case ("runner", "command", test_command_line);
     add_case ("runner", "extra-data", test_extra_data_stays_in_the_app);
     add_case ("runner", "boot-queue", test_boot_queue);
