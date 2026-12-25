@@ -441,7 +441,7 @@ namespace AppServices {
         private async void apply_devices (HashTable<string, string> files, GenericSet<string> groups) throws Error {
             string output;
             var nodes = new GenericArray<string> ();
-            device_nodes ("/dev", nodes);
+            device_nodes (nodes);
             string[] remove = {};
             groups.foreach ((group) => remove += group);
             foreach (unowned var group in remove) {
@@ -466,19 +466,34 @@ namespace AppServices {
             yield run ({ "udevadm", "settle", "--timeout=30" }, out output);
         }
 
-        private static void device_nodes (string directory, GenericArray<string> nodes) {
+        /* The nodes a device rule can have opened to a service's group, below `dev` */
+        public static void device_nodes (GenericArray<string> nodes, string dev = "/dev") {
             try {
-                var dir = Dir.open (directory);
+                var dir = Dir.open (dev);
                 string? name;
                 while ((name = dir.read_name ()) != null) {
-                    var path = Path.build_filename (directory, name);
-                    if (directory == "/dev" && (name.has_prefix ("hidraw") || name.has_prefix ("i2c-") || name == "uinput")
-                        || directory.has_prefix ("/dev/bus/usb/")) {
-                        nodes.add (path);
-                    } else if (directory == "/dev" && name == "bus") {
-                        device_nodes ("/dev/bus/usb", nodes);
-                    } else if (directory == "/dev/bus/usb") {
-                        device_nodes (path, nodes);
+                    if (name.has_prefix ("hidraw") || name.has_prefix ("i2c-") || name == "uinput") {
+                        nodes.add (Path.build_filename (dev, name));
+                    } else if (name == "bus") {
+                        usb_nodes (Path.build_filename (dev, "bus", "usb"), nodes);
+                    }
+                }
+            } catch (FileError e) {
+                debug ("%s", e.message);
+            }
+        }
+
+        /* A directory for each USB bus, and a node in it for each device */
+        private static void usb_nodes (string directory, GenericArray<string> nodes) {
+            try {
+                var buses = Dir.open (directory);
+                string? bus;
+                while ((bus = buses.read_name ()) != null) {
+                    var path = Path.build_filename (directory, bus);
+                    var devices = Dir.open (path);
+                    string? device;
+                    while ((device = devices.read_name ()) != null) {
+                        nodes.add (Path.build_filename (path, device));
                     }
                 }
             } catch (FileError e) {

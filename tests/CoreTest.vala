@@ -422,11 +422,42 @@ void test_app_bus () {
             all.append (text);
         }
         if (app == APP) {
-            assert (!all.str.contains ("uinput"));
+            assert_false (all.str.contains ("uinput"));
         } else {
-            assert (generator.output[rules.printf (app)].contains ("KERNEL==\"uinput\""));
-            assert (all.str.contains ("DeviceAllow=/dev/uinput rw"));
+            assert_true (generator.output[rules.printf (app)].contains ("KERNEL==\"uinput\""));
+            assert_true (all.str.contains ("DeviceAllow=/dev/uinput rw"));
         }
+    }
+}
+
+/* The same is true of a bus asked about by name: on this release a kept bus exists for its app alone */
+void test_has_bus () {
+    var buses = Environment.get_variable ("BUSES");
+    assert_nonnull (NamedBus.load (buses, "uinput", "io.github.wivrn.wivrn"));
+    assert_null (NamedBus.load (buses, "uinput", APP));
+    assert_nonnull (NamedBus.load (buses, "smbus", APP));
+    assert_null (NamedBus.load (buses, "none", APP));
+
+    try {
+        var root = DirUtils.make_tmp ("oas-bus-XXXXXX");
+        var directory = Path.build_filename (root, "usr/share/oculus-app-services/devices.d");
+        assert_cmpint (DirUtils.create_with_parents (directory, 0755), CompareOperator.EQ, 0);
+        foreach (unowned var name in new string[] { "uinput.ini", "smbus.ini" }) {
+            string text;
+            FileUtils.get_contents (Path.build_filename (buses, name), out text);
+            FileUtils.set_contents (Path.build_filename (directory, name), text);
+        }
+        var here = new Platform ("27.0", root);
+        assert_true (here.has_bus ("uinput", "io.github.wivrn.wivrn"));
+        assert_false (here.has_bus ("uinput", APP));
+        assert_true (here.has_bus ("smbus", APP));
+
+        // A published list holds only names, so whose it is waits until the services are installed
+        var listed = Platform.from_list ("version 27.0\nbus uinput\n");
+        assert_true (listed.has_bus ("uinput", APP));
+        assert_false (listed.has_bus ("smbus", APP));
+    } catch (Error e) {
+        error ("%s", e.message);
     }
 }
 
@@ -1042,6 +1073,7 @@ int main (string[] args) {
     Test.add_func ("/upgrade", test_upgrade);
     Test.add_func ("/devices", test_devices);
     Test.add_func ("/app-bus", test_app_bus);
+    Test.add_func ("/has-bus", test_has_bus);
     Test.add_func ("/host-access", test_host_access);
     Test.add_func ("/every-key-told", test_every_key_told);
     Test.add_func ("/accounts", test_accounts);

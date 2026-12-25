@@ -204,6 +204,33 @@ void test_damaged_download () {
     assert (!Recovery.is_damaged_download (new IOError.FAILED ("No space left on device")));
 }
 
+/* What has its group's access taken back when device rules change: the nodes a bus can open, and no others */
+void test_device_nodes () {
+    var dev = Path.build_filename (scratch, "dev");
+    foreach (unowned var file in new string[] { "hidraw0", "i2c-3", "uinput", "input/event0", "sda", "null",
+                                                "bus/usb/001/002", "bus/usb/002/001" }) {
+        var path = Path.build_filename (dev, file);
+        assert_cmpint (DirUtils.create_with_parents (Path.get_dirname (path), 0700), CompareOperator.EQ, 0);
+        try {
+            FileUtils.set_contents (path, "");
+        } catch (FileError e) {
+            error ("%s", e.message);
+        }
+    }
+    var nodes = new GenericArray<string> ();
+    Manager.device_nodes (nodes, dev);
+    nodes.sort (strcmp);
+    var found = new StringBuilder ();
+    foreach (unowned var node in nodes.data) {
+        found.append (node.substring (dev.length + 1)).append_c (' ');
+    }
+    assert_cmpstr (found.str, CompareOperator.EQ, "bus/usb/001/002 bus/usb/002/001 hidraw0 i2c-3 uinput ");
+
+    nodes = new GenericArray<string> ();
+    Manager.device_nodes (nodes, Path.build_filename (scratch, "none"));
+    assert_cmpuint (nodes.length, CompareOperator.EQ, 0);
+}
+
 void write_program (string name, string body) {
     var path = Path.build_filename (scratch, "bin", name);
     try {
@@ -229,6 +256,7 @@ int main (string[] args) {
     Environment.set_variable ("PATH", Path.build_filename (scratch, "bin") + ":" + Environment.get_variable ("PATH"), true);
 
     Test.add_func ("/steps/units", test_units);
+    Test.add_func ("/devices/nodes", test_device_nodes);
     Test.add_func ("/steps/extension-not-listed", test_extension_not_listed);
     Test.add_func ("/steps/mount", test_mount);
     Test.add_func ("/runner/command", test_command_line);
