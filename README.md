@@ -57,7 +57,7 @@ Everything is declared in the policy, shown before approval, and refused if unkn
 
 | Key | Gives | Limits |
 |---|---|---|
-| `Devices=` | the hardware of a `[Devices x]` block: `Description`, `Hid=` (`vendor:product` or `bus:vendor:product`), `Usb=`, `Buses=` (named in `devices.d`) | system services; full IDs only; never security keys or smart cards. `Usb=` skips devices with a HID interface: list those under `Hid=` |
+| `Devices=` | the hardware of a `[Devices x]` block: `Description`, `Hid=` (`vendor:product` or `bus:vendor:product`), `Usb=`, `Buses=` (named in `devices.d`; one with `App=`, such as `uinput`, is for that app alone) | system services; full IDs only; never security keys or smart cards. `Usb=` skips devices with a HID interface: list those under `Hid=` |
 | `Session=audio` | the person's PipeWire socket | user services |
 | `Paths=/x:ro;/y:rw;` | host folders | system services; writing only below `/var/lib`, `/var/opt`, `/var/cache`, `/var/log`, `/srv`, and only what `writable.d` offers |
 | `Capabilities=` | the capabilities actions can list | system services |

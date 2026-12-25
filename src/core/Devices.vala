@@ -18,16 +18,21 @@ namespace AppServices {
         public string[] buses = {};
     }
 
-    /* A bus the OS offers by name, from devices.d: what it matches, the module it needs and the kind of device */
+    /* A bus the OS offers by name, from devices.d: what it matches, the module it needs and the kind of device. With `App=`
+     * it is offered to that app alone */
     public class NamedBus : Object {
         public string match;
         public string module = "";
         public string device_class;
 
-        public static NamedBus? load (string directory, string name) {
+        /* Nothing where there is no such bus for `app_id` */
+        public static NamedBus? load (string directory, string name, string app_id) {
             var file = new KeyFile ();
             try {
                 file.load_from_file (Path.build_filename (directory, name + ".ini"), KeyFileFlags.NONE);
+                if (file.has_key ("Bus", "App") && file.get_string ("Bus", "App") != app_id) {
+                    return null;
+                }
                 var bus = new NamedBus ();
                 bus.match = file.get_string ("Bus", "Match");
                 bus.device_class = file.get_string ("Bus", "DeviceClass");
@@ -72,7 +77,7 @@ namespace AppServices {
                                 parts[0], parts[1], NOT_A_TOKEN, grant);
         }
         foreach (unowned var name in set.buses) {
-            var bus = NamedBus.load (bus_directory, name);
+            var bus = NamedBus.load (bus_directory, name, app_id);
             if (bus != null) {
                 text.append_printf ("ACTION!=\"remove\", %s, %s", bus.match, grant);
             }

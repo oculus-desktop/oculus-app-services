@@ -194,7 +194,7 @@ namespace AppServices {
                 rules.append (device_rules (manifest.app_id, d, layout.buses));
                 groups.append_printf ("g %s -\n", device_group (manifest.app_id, d.name));
                 foreach (unowned var name in d.buses) {
-                    var bus = NamedBus.load (layout.buses, name);
+                    var bus = NamedBus.load (layout.buses, name, manifest.app_id);
                     if (bus != null && bus.module != "" && loaded.add (bus.module)) {
                         modules.append_printf ("%s\n", bus.module);
                     }
@@ -301,7 +301,7 @@ namespace AppServices {
                     classes.add ("char-usb_device");
                 }
                 foreach (unowned var bus_name in d.buses) {
-                    var bus = NamedBus.load (layout.buses, bus_name);
+                    var bus = NamedBus.load (layout.buses, bus_name, manifest.app_id);
                     if (bus != null) {
                         classes.add (bus.device_class);
                     }

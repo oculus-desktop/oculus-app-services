@@ -460,7 +460,8 @@ namespace AppServices {
             }
             yield must_run ({ "udevadm", "control", "--reload" });
             yield must_run ({ "udevadm", "trigger", "--action=change", "--subsystem-match=hidraw",
-                              "--subsystem-match=usb", "--subsystem-match=i2c-dev" });
+                              "--subsystem-match=usb", "--subsystem-match=i2c-dev",
+                              "--subsystem-match=misc" });
             // The services started next open these
             yield run ({ "udevadm", "settle", "--timeout=30" }, out output);
         }
@@ -471,7 +472,7 @@ namespace AppServices {
                 string? name;
                 while ((name = dir.read_name ()) != null) {
                     var path = Path.build_filename (directory, name);
-                    if (directory == "/dev" && (name.has_prefix ("hidraw") || name.has_prefix ("i2c-"))
+                    if (directory == "/dev" && (name.has_prefix ("hidraw") || name.has_prefix ("i2c-") || name == "uinput")
                         || directory.has_prefix ("/dev/bus/usb/")) {
                         nodes.add (path);
                     } else if (directory == "/dev" && name == "bus") {

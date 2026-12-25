@@ -381,6 +381,55 @@ Exec=libexec/server
 Devices=lights;
 """;
 
+const string INPUT = """
+[Manifest]
+App=io.github.wivrn.wivrn
+
+[Devices input]
+Description=Create a virtual keyboard
+Buses=uinput
+
+[Service input]
+Type=system
+Activation=dbus
+Exec=libexec/input
+Devices=input
+Policies=input;
+Required=no
+
+[Policy input]
+Name=Headset Input
+Description=Let a headset type on this computer
+Auth=yes
+Active=yes
+""";
+
+/* A bus kept to one app gives another nothing: no rules, no module and no node */
+void test_app_bus () {
+    var buses = Environment.get_variable ("BUSES");
+    var rules = "/etc/udev/rules.d/70-oas-%s.rules";
+    foreach (unowned var app in new string[] { "io.github.wivrn.wivrn", APP }) {
+        Manifest manifest;
+        try {
+            manifest = Manifest.parse (app, INPUT.replace ("io.github.wivrn.wivrn", app));
+        } catch (ManifestError e) {
+            error ("%s", e.message);
+        }
+        var generator = new Generator (manifest, new Layout () { buses = buses }, "/copy");
+        generator.generate ();
+        var all = new StringBuilder ();
+        foreach (unowned var text in generator.output.get_values ()) {
+            all.append (text);
+        }
+        if (app == APP) {
+            assert (!all.str.contains ("uinput"));
+        } else {
+            assert (generator.output[rules.printf (app)].contains ("KERNEL==\"uinput\""));
+            assert (all.str.contains ("DeviceAllow=/dev/uinput rw"));
+        }
+    }
+}
+
 void test_devices () {
     var buses = Environment.get_variable ("BUSES");
     var manifest = parse (LIGHTS);
@@ -992,6 +1041,7 @@ int main (string[] args) {
     Test.add_func ("/platform", test_platform);
     Test.add_func ("/upgrade", test_upgrade);
     Test.add_func ("/devices", test_devices);
+    Test.add_func ("/app-bus", test_app_bus);
     Test.add_func ("/host-access", test_host_access);
     Test.add_func ("/every-key-told", test_every_key_told);
     Test.add_func ("/accounts", test_accounts);

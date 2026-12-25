@@ -194,12 +194,14 @@ namespace AppServices {
             return FileUtils.test (Path.build_filename (root, path), FileTest.IS_EXECUTABLE);
         }
 
-        public bool has_bus (string name) {
+        /* Whether there is such a bus for `app_id`. A list of a release holds only the names: a bus kept to another app is
+         * refused when the app's services are installed */
+        public bool has_bus (string name, string app_id) {
             if (listed != null) {
                 return listed.contains ("bus " + name);
             }
-            return FileUtils.test (Path.build_filename (root, "usr/share/oculus-app-services/devices.d",
-                                                        name + ".ini"), FileTest.EXISTS);
+            var directory = Path.build_filename (root, "usr/share/oculus-app-services/devices.d");
+            return NamedBus.load (directory, name, app_id) != null;
         }
 
         /* Why `service` can't run here, or nothing if it can */
@@ -215,7 +217,7 @@ namespace AppServices {
             }
             foreach (unowned var name in service.devices) {
                 foreach (unowned var bus in manifest.device_set (name).buses) {
-                    if (!has_bus (bus)) {
+                    if (!has_bus (bus, manifest.app_id)) {
                         reasons += "the %s bus".printf (bus);
                     }
                 }
