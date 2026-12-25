@@ -7,6 +7,9 @@
 
 using AppServices;
 
+[CCode (cname = "g_assert_cmpint", cheader_filename = "glib.h")]
+extern void assert_cmpint64 (int64 n1, CompareOperator cmp, int64 n2);
+
 const string APP = "com.example.App";
 
 string scratch;
@@ -87,8 +90,8 @@ void test_units () {
 
     // Not offered by the image: refused before systemctl is touched
     var failure = run_step (m, values ({}), out status, out output);
-    assert (failure is ServiceError.NOT_ALLOWED);
-    assert (logged () == "");
+    assert_true (failure is ServiceError.NOT_ALLOWED);
+    assert_cmpstr (logged (), CompareOperator.EQ, "");
 
     try {
         FileUtils.set_contents (Path.build_filename (scratch, "units.d", "image.conf"),
@@ -97,15 +100,16 @@ void test_units () {
         error ("%s", e.message);
     }
     failure = run_step (m, values ({}), out status, out output);
-    assert (failure == null && status == 0);
-    assert (logged () == "systemctl disable --now x.service\nsystemctl enable --now x.service\n");
+    assert_no_error (failure);
+    assert_cmpint (status, CompareOperator.EQ, 0);
+    assert_cmpstr (logged (), CompareOperator.EQ, "systemctl disable --now x.service\nsystemctl enable --now x.service\n");
 
     // A step that fails stops the ones after it
     Environment.set_variable ("FAKE_FAIL", "disable", true);
     failure = run_step (m, values ({}), out status, out output);
     Environment.unset_variable ("FAKE_FAIL");
-    assert (failure is IOError.FAILED);
-    assert (logged () == "systemctl disable --now x.service\n");
+    assert_true (failure is IOError.FAILED);
+    assert_cmpstr (logged (), CompareOperator.EQ, "systemctl disable --now x.service\n");
 }
 
 void test_extension_not_listed () {
@@ -114,7 +118,7 @@ void test_extension_not_listed () {
     string output;
     foreach (unowned var verb in new string[] { "install", "remove" }) {
         var failure = run_step (m, values ({ verb, "org.other.Thing" }), out status, out output);
-        assert (failure is ServiceError.NOT_ALLOWED);
+        assert_true (failure is ServiceError.NOT_ALLOWED);
     }
 }
 
@@ -124,19 +128,20 @@ void test_mount () {
     string output;
 
     var failure = run_step (m, values ({ "verb", "add", "folder", "/home/sam/Games" }), out status, out output);
-    assert (failure == null && status == 0);
-    assert (logged () == "app-mount add %s 1234 .local/share/x/Shared 1023:1023 /home/sam/Games\n".printf (APP));
+    assert_no_error (failure);
+    assert_cmpint (status, CompareOperator.EQ, 0);
+    assert_cmpstr (logged (), CompareOperator.EQ, "app-mount add %s 1234 .local/share/x/Shared 1023:1023 /home/sam/Games\n".printf (APP));
 
-    assert (run_step (m, values ({ "verb", "remove", "name", "Games" }), out status, out output) == null);
-    assert (logged () == "app-mount remove %s 1234 Games\n".printf (APP));
+    assert_no_error (run_step (m, values ({ "verb", "remove", "name", "Games" }), out status, out output));
+    assert_cmpstr (logged (), CompareOperator.EQ, "app-mount remove %s 1234 Games\n".printf (APP));
 
-    assert (run_step (m, values ({ "verb", "list" }), out status, out output) == null);
-    assert (logged () == "app-mount list %s 1234\n".printf (APP));
-    assert (output == "listed\n");
+    assert_no_error (run_step (m, values ({ "verb", "list" }), out status, out output));
+    assert_cmpstr (logged (), CompareOperator.EQ, "app-mount list %s 1234\n".printf (APP));
+    assert_cmpstr (output, CompareOperator.EQ, "listed\n");
 
     failure = run_step (m, values ({ "verb", "chown" }), out status, out output);
-    assert (failure is ServiceError.FAILED);
-    assert (logged () == "");
+    assert_true (failure is ServiceError.FAILED);
+    assert_cmpstr (logged (), CompareOperator.EQ, "");
 }
 
 void test_command_line () {
@@ -144,12 +149,12 @@ void test_command_line () {
     try {
         var argv = Runner.command (paths (), m, m.action ("a"), someone (), values ({}));
         var line = string.joinv (" ", argv);
-        assert (argv[0] == "systemd-run");
-        assert ("--property=User=1234" in argv);
-        assert ("--setenv=OCULUS_CALLER_HOME=/home/sam" in argv);
-        assert ("SELinuxContext=system_u:system_r:oculus_action_t:s0" in line);
-        assert ("/store/sam" in line);
-        assert (line.has_suffix ("-- %s apply".printf (Path.build_filename (paths ().current (APP), "libexec/a"))));
+        assert_cmpstr (argv[0], CompareOperator.EQ, "systemd-run");
+        assert_true ("--property=User=1234" in argv);
+        assert_true ("--setenv=OCULUS_CALLER_HOME=/home/sam" in argv);
+        assert_true ("SELinuxContext=system_u:system_r:oculus_action_t:s0" in line);
+        assert_true ("/store/sam" in line);
+        assert_true (line.has_suffix ("-- %s apply".printf (Path.build_filename (paths ().current (APP), "libexec/a"))));
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -161,47 +166,48 @@ void test_command_line () {
         Runner.command (paths (), m, m.action ("a"), spaced, values ({}));
         assert_not_reached ();
     } catch (Error e) {
-        assert (e is IOError.FAILED);
+        assert_true (e is IOError.FAILED);
     }
 }
 
 void test_extra_data_stays_in_the_app () {
     var p = paths ();
     var files = Path.build_filename (p.flatpak, "app", APP, "current", "active", "files");
-    assert (Runner.app_extra (p, APP) == "");
+    assert_cmpstr (Runner.app_extra (p, APP), CompareOperator.EQ, "");
     DirUtils.create_with_parents (Path.build_filename (files, "extra"), 0700);
-    assert (Runner.app_extra (p, APP).has_suffix ("/files/extra"));
+    assert_true (Runner.app_extra (p, APP).has_suffix ("/files/extra"));
     DirUtils.remove (Path.build_filename (files, "extra"));
     // A link out of the app's folder is no extra data
-    assert (FileUtils.symlink ("/etc", Path.build_filename (files, "extra")) == 0);
-    assert (Runner.app_extra (p, APP) == "");
+    assert_cmpint (FileUtils.symlink ("/etc", Path.build_filename (files, "extra")), CompareOperator.EQ, 0);
+    assert_cmpstr (Runner.app_extra (p, APP), CompareOperator.EQ, "");
 }
 
 void test_boot_queue () {
     var p = paths ();
-    assert (Runner.queued (p).length == 0);
+    assert_cmpint (Runner.queued (p).length, CompareOperator.EQ, 0);
     try {
         Runner.queue (p, APP, "a", 1234, values ({ "name", "x" }));
         Runner.queue (p, "com.example.Other", "a", 1234, values ({}));
         string text;
         FileUtils.get_contents (Path.build_filename (p.boot_queue (), APP + ",1234,a"), out text);
         var entry = Json.from_string (text).get_object ();
-        assert (entry.get_string_member ("action") == "a" && entry.get_int_member ("uid") == 1234);
-        assert (entry.get_object_member ("parameters").get_string_member ("name") == "x");
+        assert_cmpstr (entry.get_string_member ("action"), CompareOperator.EQ, "a");
+        assert_cmpint64 (entry.get_int_member ("uid"), CompareOperator.EQ, 1234);
+        assert_cmpstr (entry.get_object_member ("parameters").get_string_member ("name"), CompareOperator.EQ, "x");
     } catch (Error e) {
         error ("%s", e.message);
     }
-    assert (Runner.queued (p).length == 2);
+    assert_cmpint (Runner.queued (p).length, CompareOperator.EQ, 2);
     Runner.forget_queued (p, APP);
-    assert (string.joinv (" ", Runner.queued (p)) == "com.example.Other,1234,a");
-    assert (Runner.cancel (p, "com.example.Other", "a", 1234));
-    assert (!Runner.cancel (p, "com.example.Other", "a", 1234));
+    assert_cmpstr (string.joinv (" ", Runner.queued (p)), CompareOperator.EQ, "com.example.Other,1234,a");
+    assert_true (Runner.cancel (p, "com.example.Other", "a", 1234));
+    assert_false (Runner.cancel (p, "com.example.Other", "a", 1234));
 }
 
 void test_damaged_download () {
-    assert (Recovery.is_damaged_download (new IOError.FAILED ("Invalid checksum for extra data")));
-    assert (Recovery.is_damaged_download (new IOError.FAILED ("Extra Data missing in detached metadata")));
-    assert (!Recovery.is_damaged_download (new IOError.FAILED ("No space left on device")));
+    assert_true (Recovery.is_damaged_download (new IOError.FAILED ("Invalid checksum for extra data")));
+    assert_true (Recovery.is_damaged_download (new IOError.FAILED ("Extra Data missing in detached metadata")));
+    assert_false (Recovery.is_damaged_download (new IOError.FAILED ("No space left on device")));
 }
 
 /* What has its group's access taken back when device rules change: the nodes a bus can open, and no others */

@@ -5,6 +5,9 @@
 
 using AppServices;
 
+[CCode (cname = "g_assert_cmpuint", cheader_filename = "glib.h")]
+extern void assert_cmpuint64 (uint64 n1, CompareOperator cmp, uint64 n2);
+
 const string APP = "com.example.App";
 
 string example () {
@@ -37,18 +40,19 @@ bool refused (string text) {
 /* The example with one thing changed, which must still parse */
 string changed (string from, string to) {
     var text = example ();
-    assert (text.contains (from));
+    assert_true (text.contains (from));
     return text.replace (from, to);
 }
 
 void test_parse () {
     var manifest = parse (example ());
-    assert (manifest.services.length == 2 && manifest.actions.length == 2 && manifest.timers.length == 1);
-    assert (manifest.bus_name (manifest.service ("manager")) == "com.oculusdesktop.Services.com.example.App.manager");
-    assert (manifest.policy_allowing (manifest.service ("snapshot"), "create-auto") != null);
-    assert (manifest.policy_allowing (manifest.service ("snapshot"), "rollback") == null);
-    assert (string.joinv (" ", manifest.programs ())
-            == "libexec/example-manager libexec/example-snapshot libexec/example-rollback");
+    assert_cmpint (manifest.services.length, CompareOperator.EQ, 2);
+    assert_cmpint (manifest.actions.length, CompareOperator.EQ, 2);
+    assert_cmpint (manifest.timers.length, CompareOperator.EQ, 1);
+    assert_cmpstr (manifest.bus_name (manifest.service ("manager")), CompareOperator.EQ, "com.oculusdesktop.Services.com.example.App.manager");
+    assert_nonnull (manifest.policy_allowing (manifest.service ("snapshot"), "create-auto"));
+    assert_null (manifest.policy_allowing (manifest.service ("snapshot"), "rollback"));
+    assert_cmpstr (string.joinv (" ", manifest.programs ()), CompareOperator.EQ, "libexec/example-manager libexec/example-snapshot libexec/example-rollback");
 }
 
 void test_refusals () {
@@ -58,7 +62,7 @@ void test_refusals () {
         assert_not_reached ();
     } catch (ManifestError e) {
     }
-    assert (refused (changed ("App=com.example.App\n", "")));
+    assert_true (refused (changed ("App=com.example.App\n", "")));
     var bad = new string[,] {
         { "Command=/usr/bin/btrfs;", "Command=/usr/bin/bash;" },
         { "Command=/usr/bin/btrfs;", "Command=/usr/bin/python3.14;" },
@@ -86,7 +90,7 @@ void test_refusals () {
             error ("accepted: %s", bad[i, 1]);
         }
     }
-    assert (refused (""));
+    assert_true (refused (""));
     try {
         Manifest.parse ("../x", example ());
         assert_not_reached ();
@@ -96,7 +100,8 @@ void test_refusals () {
 
 void test_access () {
     var base_access = Access.of (parse (example ()));
-    assert (base_access.machine.length > 0 && base_access.personal.length > 0);
+    assert_cmpuint (base_access.machine.length, CompareOperator.GT, 0);
+    assert_cmpuint (base_access.personal.length, CompareOperator.GT, 0);
 
     var wider = new string[,] {
         { "CAP_SYS_ADMIN", "CAP_SYS_ADMIN;CAP_CHOWN" },
@@ -113,7 +118,7 @@ void test_access () {
             + Access.beyond (next.personal, base_access.personal).length == 0) {
             error ("not seen as wider: %s", wider[i, 1]);
         }
-        assert (next.digest () != base_access.digest ());
+        assert_cmpstr (next.digest (), CompareOperator.NE, base_access.digest ());
     }
 
     var narrower = new string[,] {
@@ -123,16 +128,16 @@ void test_access () {
     };
     for (var i = 0; i < narrower.length[0]; i++) {
         var next = Access.of (parse (changed (narrower[i, 0], narrower[i, 1])));
-        assert (Access.beyond (next.machine, base_access.machine).length == 0);
-        assert (Access.beyond (next.personal, base_access.personal).length == 0);
+        assert_cmpint (Access.beyond (next.machine, base_access.machine).length, CompareOperator.EQ, 0);
+        assert_cmpint (Access.beyond (next.personal, base_access.personal).length, CompareOperator.EQ, 0);
     }
 
     // A translation changing is not a new approval
     var translated = Access.of (parse (changed ("Schnappschüsse deines", "Kopien deines")));
-    assert (translated.digest () == base_access.digest ());
+    assert_cmpstr (translated.digest (), CompareOperator.EQ, base_access.digest ());
 
     try {
-        assert (Access.from_record (base_access.to_record ()).digest () == base_access.digest ());
+        assert_cmpstr (Access.from_record (base_access.to_record ()).digest (), CompareOperator.EQ, base_access.digest ());
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -150,16 +155,19 @@ Exec=libexec/sync
 Network=yes
 """;
     var access = Access.of (parse (text));
-    assert (access.machine.length == 0 && access.personal.length > 0);
-    assert (facts (parse (text)).contains ("\"needs-administrator\":false"));
+    assert_cmpuint (access.machine.length, CompareOperator.EQ, 0);
+    assert_cmpuint (access.personal.length, CompareOperator.GT, 0);
+    assert_true (facts (parse (text)).contains ("\"needs-administrator\":false"));
     var system = Access.of (parse (text.replace ("Type=user", "Type=system")));
-    assert (system.machine.length > 0 && system.personal.length == 0);
+    assert_cmpuint (system.machine.length, CompareOperator.GT, 0);
+    assert_cmpuint (system.personal.length, CompareOperator.EQ, 0);
 }
 
 void test_facts () {
     var json = facts (parse (example ()));
-    assert (json.contains ("\"root-helper\":true") && json.contains ("\"root-commands\":true"));
-    assert (json.contains ("/usr/bin/btrfs subvolume snapshot"));
+    assert_true (json.contains ("\"root-helper\":true"));
+    assert_true (json.contains ("\"root-commands\":true"));
+    assert_true (json.contains ("/usr/bin/btrfs subvolume snapshot"));
 }
 
 void test_marked_facts () {
@@ -168,18 +176,20 @@ void test_marked_facts () {
     try {
         // Nothing allowed yet: a first install marks nothing
         var first = marked_facts (parse (example ()), {}, none, none);
-        assert (!first.contains ("\"changed\""));
+        assert_false (first.contains ("\"changed\""));
 
         // The same version again marks no line
         var same = marked_facts (parse (example ()), {}, before, before);
-        assert (!same.contains ("\"changed\":\"") && !same.contains (":\"new\""));
+        assert_false (same.contains ("\"changed\":\""));
+        assert_false (same.contains (":\"new\""));
 
         var wider = parse (changed ("CAP_SYS_ADMIN", "CAP_SYS_ADMIN;CAP_CHOWN"));
         var access = Access.of (wider);
         var missing = Access.beyond (access.machine, before.machine);
         var marked = marked_facts (wider, missing, before, before);
-        assert (marked.contains ("\"changed\":\"changed\"") && !marked.contains ("\"new\""));
-        assert (Json.from_string (marked).get_object ().get_string_member ("digest") == access.digest ());
+        assert_true (marked.contains ("\"changed\":\"changed\""));
+        assert_false (marked.contains ("\"new\""));
+        assert_cmpstr (Json.from_string (marked).get_object ().get_string_member ("digest"), CompareOperator.EQ, access.digest ());
 
         // A policy the account never had is new
         var renamed = parse (changed ("Policies=snapshots;\n", "Policies=snapshots;rollback;\n")
@@ -191,7 +201,7 @@ void test_marked_facts () {
             }
         });
         before.personal.foreach ((item) => fewer.personal.add (item));
-        assert (marked_facts (renamed, { "policy:rollback:auth:auth_admin" }, fewer, fewer)
+        assert_true (marked_facts (renamed, { "policy:rollback:auth:auth_admin" }, fewer, fewer)
                 .contains ("\"changed\":\"new\""));
     } catch (Error e) {
         error ("%s", e.message);
@@ -210,23 +220,26 @@ void test_host_steps () {
     var head = "[Manifest]\nApp=%s\n[Service s]\nType=system\nActivation=dbus\nExec=libexec/s\nPolicies=p;\n"
                    .printf (APP) + "[Policy p]\nName=P\nDescription=Set up\nAuth=auth_admin\nActions=a;\n[Action a]\n";
     var manifest = parse (head + "Stops=x.service;\nStarts=x.service;\nExtensions=%s.Images.One;\n".printf (APP));
-    assert (!manifest.action ("a").runs_program () && manifest.programs ().length == 1);
+    assert_false (manifest.action ("a").runs_program ());
+    assert_cmpint (manifest.programs ().length, CompareOperator.EQ, 1);
     var access = Access.of (manifest);
-    assert (access.machine.contains ("action:a:stops:x.service"));
-    assert (access.machine.contains ("action:a:extension:%s.Images.One".printf (APP)));
+    assert_true (access.machine.contains ("action:a:stops:x.service"));
+    assert_true (access.machine.contains ("action:a:extension:%s.Images.One".printf (APP)));
     var said = facts (manifest);
-    assert (said.contains ("x.service") && said.contains ("Images.One") && said.contains ("\"root-commands\":false"));
+    assert_true (said.contains ("x.service"));
+    assert_true (said.contains ("Images.One"));
+    assert_true (said.contains ("\"root-commands\":false"));
 
     manifest = parse (head + "Mount={caller.home}/.local/share/x/Shared\nOwner=1023:1023\n");
-    assert (Access.of (manifest).machine.contains ("action:a:owner:1023:1023"));
-    assert (facts (manifest).contains ("\"shares-folders\":true"));
+    assert_true (Access.of (manifest).machine.contains ("action:a:owner:1023:1023"));
+    assert_true (facts (manifest).contains ("\"shares-folders\":true"));
 
     foreach (unowned var bad in new string[] {
             "Stops=x.timer;\n", "Stops=../x.service;\n", "Extensions=org.other.Thing;\n", "Mount=/etc\n",
             "Mount={caller.home}/../x\n", "Mount={store}/x\n", "Owner=1023:1023\nStops=x.service;\n",
             "Mount={caller.home}/x\nStops=x.service;\n", "Stops=x.service;\nAs=caller\n",
             "Stops=x.service;\nWhen=boot\n", "Extensions=%s.X;\nWhen=uninstall\n".printf (APP), "" }) {
-        assert (refused (head + bad));
+        assert_true (refused (head + bad));
     }
 }
 
@@ -236,14 +249,15 @@ void test_system_grants () {
                    + "Actions=a;\n[Action a]\nHelper=libexec/a\nCapabilities=CAP_DAC_OVERRIDE;\n";
     var manifest = parse (head + "Sysext=example_tool\nOwns=/var/lib/example-tool\nRead={app.extra}\nArguments=x;{app.extra}/setup\n");
     var access = Access.of (manifest);
-    assert (access.machine.contains ("action:a:sysext:example_tool"));
-    assert (access.machine.contains ("action:a:owns:/var/lib/example-tool"));
-    assert (access.machine.contains ("action:a:read:{app.extra}"));
+    assert_true (access.machine.contains ("action:a:sysext:example_tool"));
+    assert_true (access.machine.contains ("action:a:owns:/var/lib/example-tool"));
+    assert_true (access.machine.contains ("action:a:read:{app.extra}"));
     var said = facts (manifest);
-    assert (said.contains ("\"sysexts\":[\"example_tool\"]") && said.contains ("\"owned-folders\":[\"/var/lib/example-tool\"]"));
+    assert_true (said.contains ("\"sysexts\":[\"example_tool\"]"));
+    assert_true (said.contains ("\"owned-folders\":[\"/var/lib/example-tool\"]"));
     // A new grant is a change that asks again
     var before = Access.of (parse (head));
-    assert (Access.of (manifest).machine.length > before.machine.length);
+    assert_cmpuint (Access.of (manifest).machine.length, CompareOperator.GT, before.machine.length);
 
     foreach (unowned var bad in new string[] {
             "Sysext=../x\n", "Sysext=Bad-Name\n", "Owns=/var/lib/oculus-services\n", "Owns=/var/lib/flatpak\n",
@@ -254,22 +268,25 @@ void test_system_grants () {
             error ("not refused: %s", bad);
         }
     }
-    assert (!refused (head + "RootUser=yes\n") && Access.of (parse (head + "RootUser=yes\n")).machine.contains ("action:a:root-user"));
-    assert (refused (head + "RootUser=yes\nAs=caller\n"));
+    assert_false (refused (head + "RootUser=yes\n"));
+    assert_true (Access.of (parse (head + "RootUser=yes\n")).machine.contains ("action:a:root-user"));
+    assert_true (refused (head + "RootUser=yes\nAs=caller\n"));
     // OnLaunch is for an Auth=yes policy that is not kept, run now as root
     var launch = head.replace ("Auth=auth_admin", "Auth=yes") + "OnLaunch=yes\n";
-    assert (!refused (launch) && Access.of (parse (launch)).machine.contains ("action:a:on-launch"));
-    assert (refused (head + "OnLaunch=yes\n"));
-    assert (refused (launch + "As=caller\n") && refused (launch + "When=boot\n"));
-    assert (refused (launch.replace ("Auth=yes", "Auth=yes\nPersist=yes")));
+    assert_false (refused (launch));
+    assert_true (Access.of (parse (launch)).machine.contains ("action:a:on-launch"));
+    assert_true (refused (head + "OnLaunch=yes\n"));
+    assert_true (refused (launch + "As=caller\n"));
+    assert_true (refused (launch + "When=boot\n"));
+    assert_true (refused (launch.replace ("Auth=yes", "Auth=yes\nPersist=yes")));
     // An app with nothing but what the host does when it is installed and removed has no service
     var hooks = "[Manifest]\nApp=%s\n[Policy p]\nName=P\nDescription=Set up\nAuth=auth_admin\nCapabilities=CAP_DAC_OVERRIDE;\n".printf (APP)
                 + "Actions=a;\n[Action a]\nHelper=libexec/a\nCapabilities=CAP_DAC_OVERRIDE;\nSysext=example_tool\nWhen=install\n";
-    assert (!refused (hooks));
-    assert (refused (hooks.replace ("When=install", "When=now")));
-    assert (refused (hooks + "Mount={caller.home}/x\n"));
+    assert_false (refused (hooks));
+    assert_true (refused (hooks.replace ("When=install", "When=now")));
+    assert_true (refused (hooks + "Mount={caller.home}/x\n"));
     // A fixed placeholder for the app's own extra data is for reading only
-    assert (!refused (head + "Read={app.extra}\n"));
+    assert_false (refused (head + "Read={app.extra}\n"));
 }
 
 Platform release (string version, string have) {
@@ -281,9 +298,9 @@ Platform release (string version, string have) {
 }
 
 void test_platform () {
-    assert (Platform.compare_versions ("27", "27.0") == 0);
-    assert (Platform.compare_versions ("27.9", "27.10") < 0);
-    assert (Platform.compare_versions ("28.0", "27.4") > 0);
+    assert_cmpint (Platform.compare_versions ("27", "27.0"), CompareOperator.EQ, 0);
+    assert_cmpint (Platform.compare_versions ("27.9", "27.10"), CompareOperator.LT, 0);
+    assert_cmpint (Platform.compare_versions ("28.0", "27.4"), CompareOperator.GT, 0);
 
     var text = changed ("Exec=libexec/example-manager\n",
                         "Exec=libexec/example-manager\nMinPlatform=27.1\nNeedsLibraries=libglib-2.0.so.0;\n"
@@ -291,33 +308,35 @@ void test_platform () {
     var manifest = parse (text);
     // The snapshot action's command is needed by both services that may run it
     var have = "library libglib-2.0.so.0\nprogram /usr/bin/python3\nprogram /usr/bin/btrfs\n";
-    assert (release ("27.1", have).assess (manifest).length == 0);
-    assert (string.joinv (",", release ("27.0", have).assess (manifest)) == "Oculus Desktop 27.1 or later");
+    assert_cmpint (release ("27.1", have).assess (manifest).length, CompareOperator.EQ, 0);
+    assert_cmpstr (string.joinv (",", release ("27.0", have).assess (manifest)), CompareOperator.EQ, "Oculus Desktop 27.1 or later");
     var bare = release ("27.1", "library libother.so\n").assess (manifest);
-    assert (string.joinv (",", bare) == "libglib-2.0.so.0,/usr/bin/python3,/usr/bin/btrfs");
+    assert_cmpstr (string.joinv (",", bare), CompareOperator.EQ, "libglib-2.0.so.0,/usr/bin/python3,/usr/bin/btrfs");
 
     // An optional service is left out rather than refusing the app
     var optional = parse (text.replace ("MinPlatform=27.1\n", "MinPlatform=28.0\nRequired=no\n"));
-    assert (release ("27.1", have).assess (optional).length == 0);
-    assert (!optional.service ("manager").available && optional.service ("snapshot").available);
+    assert_cmpint (release ("27.1", have).assess (optional).length, CompareOperator.EQ, 0);
+    assert_false (optional.service ("manager").available);
+    assert_true (optional.service ("snapshot").available);
     var generator = new Generator (optional, new Layout (), "/copy");
     generator.generate ();
     var all = new StringBuilder ();
     foreach (unowned var path in generator.output.get_keys ()) {
         all.append (path).append_c ('\n');
     }
-    assert (!all.str.contains ("_manager.service") && all.str.contains ("_snapshot@.service"));
+    assert_false (all.str.contains ("_manager.service"));
+    assert_true (all.str.contains ("_snapshot@.service"));
 
     // Requirements are not access, and are told to Software
-    assert (Access.of (manifest).digest () == Access.of (parse (example ())).digest ());
-    assert (facts (manifest).contains ("\"min-platform\":\"27.1\""));
+    assert_cmpstr (Access.of (manifest).digest (), CompareOperator.EQ, Access.of (parse (example ())).digest ());
+    assert_true (facts (manifest).contains ("\"min-platform\":\"27.1\""));
 
     foreach (unowned var bad in new string[] { "MinPlatform=next", "NeedsLibraries=../x.so", "NeedsLibraries=glib",
                                                "NeedsPrograms=/bin/sh", "NeedsPrograms=/usr/bin/../x",
                                                "Required=maybe" }) {
-        assert (refused (changed ("Exec=libexec/example-manager\n", "Exec=libexec/example-manager\n" + bad + "\n")));
+        assert_true (refused (changed ("Exec=libexec/example-manager\n", "Exec=libexec/example-manager\n" + bad + "\n")));
     }
-    assert (refused (changed ("App=com.example.App\n", "App=com.example.App\nOSVersion=27.0\n")));
+    assert_true (refused (changed ("App=com.example.App\n", "App=com.example.App\nOSVersion=27.0\n")));
 }
 
 /* A release lists what it has, and an app's installed files are held against the list of the one to come */
@@ -326,32 +345,32 @@ void test_upgrade () {
         var root = DirUtils.make_tmp ("oas-release-XXXXXX");
         foreach (unowned var directory in new string[] { "usr/lib64", "usr/bin", "usr/sbin",
                                                          "usr/share/oculus-app-services/devices.d" }) {
-            assert (DirUtils.create_with_parents (Path.build_filename (root, directory), 0755) == 0);
+            assert_cmpint (DirUtils.create_with_parents (Path.build_filename (root, directory), 0755), CompareOperator.EQ, 0);
         }
         foreach (unowned var file in new string[] { "usr/lib64/libglib-2.0.so.0", "usr/lib64/notes.txt",
                                                     "usr/bin/btrfs", "usr/bin/env", "usr/bin/python3", "usr/bin/readme",
                                                     "usr/share/oculus-app-services/devices.d/smbus.ini" }) {
             FileUtils.set_contents (Path.build_filename (root, file), "x");
         }
-        assert (FileUtils.chmod (Path.build_filename (root, "usr/bin/btrfs"), 0755) == 0);
-        assert (FileUtils.chmod (Path.build_filename (root, "usr/bin/env"), 0755) == 0);
-        assert (FileUtils.chmod (Path.build_filename (root, "usr/bin/python3"), 0755) == 0);
+        assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/btrfs"), 0755), CompareOperator.EQ, 0);
+        assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/env"), 0755), CompareOperator.EQ, 0);
+        assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/python3"), 0755), CompareOperator.EQ, 0);
         var list = new Platform ("27.0", root).list ();
-        assert (list == "version 27.0\nbus smbus\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
+        assert_cmpstr (list, CompareOperator.EQ, "version 27.0\nbus smbus\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
                 + "program /usr/bin/env\nprogram /usr/bin/python3\n");
 
         var apps = Path.build_filename (root, "apps");
         var files = Path.build_filename (apps, "com.example.App", "current");
-        assert (DirUtils.create_with_parents (Path.build_filename (files, "share/oculus-service"), 0755) == 0);
-        assert (DirUtils.create_with_parents (Path.build_filename (files, "libexec"), 0755) == 0);
+        assert_cmpint (DirUtils.create_with_parents (Path.build_filename (files, "share/oculus-service"), 0755), CompareOperator.EQ, 0);
+        assert_cmpint (DirUtils.create_with_parents (Path.build_filename (files, "libexec"), 0755), CompareOperator.EQ, 0);
         FileUtils.set_contents (Path.build_filename (files, "share/oculus-service/policy.ini"), example ());
         FileUtils.set_contents (Path.build_filename (files, "libexec/example-manager"), "#!/usr/bin/env python3\n");
-        assert (Platform.from_list (list).blockers (apps).length == 0);
+        assert_cmpint (Platform.from_list (list).blockers (apps).length, CompareOperator.EQ, 0);
 
         // The interpreter goes with the script, declared or not
         var without = Platform.from_list (list.replace ("program /usr/bin/python3\n", ""));
-        assert (string.joinv ("|", without.blockers (apps)) == "com.example.App\t/usr/bin/python3");
-        assert (Platform.from_list (list).blockers (Path.build_filename (root, "none")).length == 0);
+        assert_cmpstr (string.joinv ("|", without.blockers (apps)), CompareOperator.EQ, "com.example.App\t/usr/bin/python3");
+        assert_cmpint (Platform.from_list (list).blockers (Path.build_filename (root, "none")).length, CompareOperator.EQ, 0);
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -468,37 +487,42 @@ void test_devices () {
     var generator = new Generator (manifest, layout, "/copy");
     generator.generate ();
     var group = device_group (APP, "lights");
-    assert (group.length == 28);
+    assert_cmpint (group.length, CompareOperator.EQ, 28);
     var rules = generator.output["/etc/udev/rules.d/70-oas-com.example.App.rules"];
-    assert (rules.contains ("KERNELS==\"*:1532:0084.*\"") && rules.contains ("KERNELS==\"0018:0CF2:5130.*\""));
-    assert (rules.contains ("ATTR{idVendor}==\"046d\"") && rules.contains ("SUBSYSTEM==\"i2c-dev\""));
-    assert (rules.contains ("g:" + group + ":rw"));
+    assert_true (rules.contains ("KERNELS==\"*:1532:0084.*\""));
+    assert_true (rules.contains ("KERNELS==\"0018:0CF2:5130.*\""));
+    assert_true (rules.contains ("ATTR{idVendor}==\"046d\""));
+    assert_true (rules.contains ("SUBSYSTEM==\"i2c-dev\""));
+    assert_true (rules.contains ("g:" + group + ":rw"));
     // No line hands a node over without ruling out security keys, except a whole bus
     foreach (unowned var line in rules.split ("\n")) {
-        assert (line == "" || line.contains ("ID_FIDO_TOKEN") || line.contains ("i2c-dev"));
+        assert_true (line == "" || line.contains ("ID_FIDO_TOKEN") || line.contains ("i2c-dev"));
     }
     var unit = generator.output["/etc/systemd/system/oas-com.example.App_server.service"];
-    assert (unit.contains ("DevicePolicy=closed\nDeviceAllow=char-hidraw rw\nDeviceAllow=char-i2c rw\n"
+    assert_true (unit.contains ("DevicePolicy=closed\nDeviceAllow=char-hidraw rw\nDeviceAllow=char-i2c rw\n"
                            + "DeviceAllow=char-usb_device rw\nSupplementaryGroups=" + group + "\n"));
-    assert (!unit.contains ("PrivateDevices") && unit.contains ("AF_NETLINK"));
-    assert (generator.output["/etc/modules-load.d/70-oas-com.example.App.conf"] == "i2c-dev\n");
-    assert (generator.output["/etc/sysusers.d/oas-devices-com.example.App.conf"] == "g %s -\n".printf (group));
+    assert_false (unit.contains ("PrivateDevices"));
+    assert_true (unit.contains ("AF_NETLINK"));
+    assert_cmpstr (generator.output["/etc/modules-load.d/70-oas-com.example.App.conf"], CompareOperator.EQ, "i2c-dev\n");
+    assert_cmpstr (generator.output["/etc/sysusers.d/oas-devices-com.example.App.conf"], CompareOperator.EQ, "g %s -\n".printf (group));
 
     var access = Access.of (manifest);
-    assert (access.machine.contains ("devices:lights:hid") && access.machine.contains ("devices:lights:bus:smbus"));
+    assert_true (access.machine.contains ("devices:lights:hid"));
+    assert_true (access.machine.contains ("devices:lights:bus:smbus"));
     // A new ID is a new question
     var more = Access.of (parse (LIGHTS.replace ("1532:0084;", "1532:0084;1532:0085;")));
-    assert (more.digest () != access.digest () && Access.beyond (more.machine, access.machine).length == 1);
-    assert (facts (manifest).contains ("\"buses\":[\"smbus\"]"));
-    assert (release ("27", "library libother.so\n").assess (manifest)[0] == "the smbus bus");
+    assert_cmpstr (more.digest (), CompareOperator.NE, access.digest ());
+    assert_cmpint (Access.beyond (more.machine, access.machine).length, CompareOperator.EQ, 1);
+    assert_true (facts (manifest).contains ("\"buses\":[\"smbus\"]"));
+    assert_cmpstr (release ("27", "library libother.so\n").assess (manifest)[0], CompareOperator.EQ, "the smbus bus");
 
     foreach (unowned var bad in new string[] { "Hid=1532:*", "Hid=1532", "Hid=1532:0000", "Hid=1532:00AB",
                                                "Usb=0018:0cf2:5130", "Buses=../x" }) {
-        assert (refused (LIGHTS.replace ("Hid=1532:0084;0018:0cf2:5130;\nUsb=046d:c336;\nBuses=smbus;\n",
+        assert_true (refused (LIGHTS.replace ("Hid=1532:0084;0018:0cf2:5130;\nUsb=046d:c336;\nBuses=smbus;\n",
                                          bad + "\n")));
     }
-    assert (refused (LIGHTS.replace ("Type=system", "Type=user")));
-    assert (refused (LIGHTS.replace ("Devices=lights;", "Devices=other;")));
+    assert_true (refused (LIGHTS.replace ("Type=system", "Type=user")));
+    assert_true (refused (LIGHTS.replace ("Devices=lights;", "Devices=other;")));
 }
 
 const string PAIR = """
@@ -535,16 +559,17 @@ void test_host_access () {
     var generator = new Generator (manifest, new Layout (), "/copy");
     generator.generate ();
     var server = generator.output["/etc/systemd/system/oas-com.example.App_server.service"];
-    assert (server.contains ("unix:%t/oas-com.example.App_server_shared/s.sock"));
-    assert (server.contains ("--config=%S/oculus-services/com.example.App/server\n"));
-    assert (server.contains ("RuntimeDirectory=oas-com.example.App_server_shared\nRuntimeDirectoryMode=0750"));
+    assert_true (server.contains ("unix:%t/oas-com.example.App_server_shared/s.sock"));
+    assert_true (server.contains ("--config=%S/oculus-services/com.example.App/server\n"));
+    assert_true (server.contains ("RuntimeDirectory=oas-com.example.App_server_shared\nRuntimeDirectoryMode=0750"));
     var daemon = generator.output["/etc/systemd/system/oas-com.example.App_daemon.service"];
-    assert (daemon.contains ("Requires=oas-com.example.App_server.service") && daemon.contains ("SupplementaryGroups=oas-use-"));
-    assert (!daemon.contains ("SELinuxContext"));
+    assert_true (daemon.contains ("Requires=oas-com.example.App_server.service"));
+    assert_true (daemon.contains ("SupplementaryGroups=oas-use-"));
+    assert_false (daemon.contains ("SELinuxContext"));
     var audio = generator.output["/etc/systemd/user/oas-com.example.App_audio.service"];
-    assert (audio.contains ("BindReadOnlyPaths=-%t/pipewire-0"));
+    assert_true (audio.contains ("BindReadOnlyPaths=-%t/pipewire-0"));
     var polkit = generator.output["/etc/polkit-1/actions/com.example.App.policy"];
-    assert (polkit.contains ("<allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes"));
+    assert_true (polkit.contains ("<allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes"));
 
     var contained = parse (PAIR.replace ("Uses=server", "Uses=server\nPaths=/var/lib/x:rw;/etc/x:ro;\n"
                                          + "Capabilities=CAP_NET_ADMIN"));
@@ -552,30 +577,32 @@ void test_host_access () {
     other.generate ();
     var held = other.output["/etc/systemd/system/oas-com.example.App_daemon.service"];
     // With capabilities it has a root of its own, holding what it listed
-    assert (held.contains ("BindPaths=/var/lib/x\n") && held.contains ("BindReadOnlyPaths=/etc/x\n"));
-    assert (held.contains ("RootDirectory=/run/oculus-app-services/root\n"));
-    assert (held.contains ("AmbientCapabilities=CAP_NET_ADMIN") && held.contains ("SELinuxContext="));
+    assert_true (held.contains ("BindPaths=/var/lib/x\n"));
+    assert_true (held.contains ("BindReadOnlyPaths=/etc/x\n"));
+    assert_true (held.contains ("RootDirectory=/run/oculus-app-services/root\n"));
+    assert_true (held.contains ("AmbientCapabilities=CAP_NET_ADMIN"));
+    assert_true (held.contains ("SELinuxContext="));
     var access = Access.of (contained);
-    assert (Access.beyond (access.machine, Access.of (manifest).machine).length > 0);
-    assert (Access.beyond (Access.of (manifest).machine, access.machine).length == 0);
+    assert_cmpint (Access.beyond (access.machine, Access.of (manifest).machine).length, CompareOperator.GT, 0);
+    assert_cmpint (Access.beyond (Access.of (manifest).machine, access.machine).length, CompareOperator.EQ, 0);
 
     foreach (unowned var bad in new string[] { "/etc/x:rw", "/usr/lib:rw", "/var/lib/oculus-services:rw",
                                                "/var/lib/flatpak/app:rw", "/var/home/a:ro", "/var/lib/../etc:rw",
                                                "/proc:ro", "/:ro", "relative:ro", "/var/lib/x" }) {
-        assert (refused (PAIR.replace ("Uses=server", "Uses=server\nPaths=" + bad + ";")));
+        assert_true (refused (PAIR.replace ("Uses=server", "Uses=server\nPaths=" + bad + ";")));
     }
-    assert (refused (PAIR.replace ("Uses=server", "Uses=server\nPaths=/var/lib/x:rw;/var/lib/x/inner:ro;")));
-    assert (refused (PAIR.replace ("Uses=server", "Uses=audio")));
-    assert (refused (PAIR.replace ("Uses=server", "Uses=daemon")));
-    assert (refused (PAIR.replace ("Session=audio", "Session=audio\nCapabilities=CAP_CHOWN")));
-    assert (refused (PAIR.replace ("Uses=server", "Capabilities=CAP_SYS_MODULE")));
-    assert (refused (PAIR.replace ("Exec=libexec/audio", "Exec=libexec/audio;{runtime}")));
+    assert_true (refused (PAIR.replace ("Uses=server", "Uses=server\nPaths=/var/lib/x:rw;/var/lib/x/inner:ro;")));
+    assert_true (refused (PAIR.replace ("Uses=server", "Uses=audio")));
+    assert_true (refused (PAIR.replace ("Uses=server", "Uses=daemon")));
+    assert_true (refused (PAIR.replace ("Session=audio", "Session=audio\nCapabilities=CAP_CHOWN")));
+    assert_true (refused (PAIR.replace ("Uses=server", "Capabilities=CAP_SYS_MODULE")));
+    assert_true (refused (PAIR.replace ("Exec=libexec/audio", "Exec=libexec/audio;{runtime}")));
 
     // Lifting a limit asks again; adding one doesn't
     var limited = Access.of (manifest);
     var open_ = Access.of (parse (PAIR.replace ("Active=yes\n", "")));
-    assert (Access.beyond (open_.machine, limited.machine).length + Access.beyond (open_.personal, limited.personal).length > 0);
-    assert (Access.beyond (limited.personal, open_.personal).length == 0);
+    assert_cmpint (Access.beyond (open_.machine, limited.machine).length + Access.beyond (open_.personal, limited.personal).length, CompareOperator.GT, 0);
+    assert_cmpint (Access.beyond (limited.personal, open_.personal).length, CompareOperator.EQ, 0);
     // An approval from before there was such a limit stays good
     var before = new Access ();
     open_.personal.foreach ((item) => {
@@ -583,13 +610,13 @@ void test_host_access () {
             before.personal.add (item);
         }
     });
-    assert (Access.beyond (open_.personal, before.personal).length == 0);
+    assert_cmpint (Access.beyond (open_.personal, before.personal).length, CompareOperator.EQ, 0);
     try {
         var approvals = new Approvals (DirUtils.make_tmp ("approvals-XXXXXX"));
         approvals.approve_user (APP, 1000, open_);
         approvals.narrow (APP, limited);
-        assert (approvals.missing_personal (APP, 1000, limited).length == 0);
-        assert (approvals.missing_personal (APP, 1000, open_).length > 0);
+        assert_cmpint (approvals.missing_personal (APP, 1000, limited).length, CompareOperator.EQ, 0);
+        assert_cmpint (approvals.missing_personal (APP, 1000, open_).length, CompareOperator.GT, 0);
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -626,7 +653,7 @@ void test_every_key_told () {
     string[] elsewhere = { "Type", "Activation", "Home", "Session", "ListenStream", "ListenDatagram" };
     string[] no_access = { "Exec", "MinPlatform", "NeedsLibraries", "NeedsPrograms", "Required" };
     foreach (unowned var key in Manifest.SERVICE_KEYS) {
-        assert (granting.contains (key) || key in elsewhere || key in no_access);
+        assert_true (granting.contains (key) || key in elsewhere || key in no_access);
     }
 }
 
@@ -642,45 +669,53 @@ void test_confinement () {
                                                 "PrivateDevices=yes", "RestrictNamespaces=yes",
                                                 "RestrictAddressFamilies=AF_UNIX",
                                                 "SystemCallFilter=@system-service" }) {
-        assert (has (plain, line));
+        assert_true (has (plain, line));
     }
     var admin = hardening ({ "CAP_SYS_ADMIN" }, false);
-    assert (has (admin, "SystemCallFilter=@system-service @mount") && !has (admin, "RestrictNamespaces=yes"));
-    assert (has (admin, "AmbientCapabilities=CAP_SYS_ADMIN") && has (admin, "PrivateNetwork=yes"));
+    assert_true (has (admin, "SystemCallFilter=@system-service @mount"));
+    assert_false (has (admin, "RestrictNamespaces=yes"));
+    assert_true (has (admin, "AmbientCapabilities=CAP_SYS_ADMIN"));
+    assert_true (has (admin, "PrivateNetwork=yes"));
     var network = hardening ({ "CAP_NET_ADMIN" }, false);
-    assert (!has (network, "PrivateNetwork=yes")
-            && has (network, "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK"));
+    assert_false (has (network, "PrivateNetwork=yes"));
+    assert_true (has (network, "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK"));
     // Mounts meant for the computer: nothing that would give the unit mounts of its own
     foreach (unowned var line in hardening ({ "CAP_SYS_ADMIN" }, true)) {
-        assert (!line.has_prefix ("Private") && !line.has_prefix ("Protect"));
+        assert_false (line.has_prefix ("Private"));
+        assert_false (line.has_prefix ("Protect"));
     }
     var root = empty_root ({ "/a" }, { "/b" });
-    assert (has (root, "BindReadOnlyPaths=-/a") && has (root, "BindPaths=-/b") && has (root, "BindReadOnlyPaths=/usr"));
-    assert (action_account ("com.example.App").length <= 31
-            && action_account ("com.example.App") != action_account ("com.example.Other"));
+    assert_true (has (root, "BindReadOnlyPaths=-/a"));
+    assert_true (has (root, "BindPaths=-/b"));
+    assert_true (has (root, "BindReadOnlyPaths=/usr"));
+    assert_cmpint (action_account ("com.example.App").length, CompareOperator.LE, 31);
+    assert_cmpstr (action_account ("com.example.App"), CompareOperator.NE, action_account ("com.example.Other"));
 }
 
 /* What a password prompt and the list of kept grants rest on */
 void test_grants () {
     var manifest = parse (example ());
     var snapshots = manifest.policy ("snapshots");
-    assert (manifest.is_admin (snapshots) && snapshots.persist && snapshots.title == "Snapshots");
+    assert_true (manifest.is_admin (snapshots));
+    assert_true (snapshots.persist);
+    assert_cmpstr (snapshots.title, CompareOperator.EQ, "Snapshots");
     var message = grant_message ("Example", manifest, snapshots);
-    assert (message.contains ("CAP_SYS_ADMIN") && message.contains ("Do anything an administrator can")
-            && message.contains ("will keep this access"));
-    assert (!grant_message ("Example", manifest, manifest.policy ("rollback")).contains ("will keep"));
+    assert_true (message.contains ("CAP_SYS_ADMIN"));
+    assert_true (message.contains ("Do anything an administrator can"));
+    assert_true (message.contains ("will keep this access"));
+    assert_false (grant_message ("Example", manifest, manifest.policy ("rollback")).contains ("will keep"));
     // Nothing to fill in from the app's words
     var tricky = parse (changed ("Name=Snapshots", "Name=$(user)"));
-    assert (!grant_message ("Example", tricky, tricky.policy ("snapshots")).contains ("$("));
+    assert_false (grant_message ("Example", tricky, tricky.policy ("snapshots")).contains ("$("));
 
     // An administrator's access is never given for nothing, nor held beyond what the policy lists
     foreach (var edit in new string[] { "Auth=yes", "Auth=auth_self", "Auth=auth_admin_keep" }) {
-        assert (refused (changed ("Auth=auth_admin\nPersist=yes", edit + "\nPersist=yes")));
+        assert_true (refused (changed ("Auth=auth_admin\nPersist=yes", edit + "\nPersist=yes")));
     }
-    assert (refused (changed ("Capabilities=CAP_SYS_ADMIN;CAP_DAC_OVERRIDE;CAP_FOWNER;\n", "")));
-    assert (refused (changed ("Name=Snapshots\n", "")));
+    assert_true (refused (changed ("Capabilities=CAP_SYS_ADMIN;CAP_DAC_OVERRIDE;CAP_FOWNER;\n", "")));
+    assert_true (refused (changed ("Name=Snapshots\n", "")));
     // A timer has nobody to ask
-    assert (refused (changed ("Persist=yes\n", "")));
+    assert_true (refused (changed ("Persist=yes\n", "")));
     try {
         // An app from before these rules still says what it needs
         Manifest.parse (APP, changed ("Name=Snapshots\n", ""), false);
@@ -691,17 +726,19 @@ void test_grants () {
     try {
         var approvals = new Approvals (DirUtils.make_tmp ("grants-XXXXXX"));
         var uses = Access.of_policy (manifest, snapshots);
-        assert (uses.length > 0 && !approvals.granted (APP, 1000, "snapshots", uses));
+        assert_cmpint (uses.length, CompareOperator.GT, 0);
+        assert_false (approvals.granted (APP, 1000, "snapshots", uses));
         approvals.grant (APP, 1000, "snapshots", uses);
-        assert (approvals.granted (APP, 1000, "snapshots", uses));
-        assert (!approvals.granted (APP, 1001, "snapshots", uses));
+        assert_true (approvals.granted (APP, 1000, "snapshots", uses));
+        assert_false (approvals.granted (APP, 1001, "snapshots", uses));
         // Asking for more is asked about again
         var wider = parse (changed ("CAP_SYS_ADMIN", "CAP_SYS_ADMIN;CAP_CHOWN"));
-        assert (!approvals.granted (APP, 1000, "snapshots", Access.of_policy (wider, wider.policy ("snapshots"))));
-        assert (approvals.revoke (APP, 1000, "snapshots") && !approvals.granted (APP, 1000, "snapshots", uses));
+        assert_false (approvals.granted (APP, 1000, "snapshots", Access.of_policy (wider, wider.policy ("snapshots"))));
+        assert_true (approvals.revoke (APP, 1000, "snapshots"));
+        assert_false (approvals.granted (APP, 1000, "snapshots", uses));
         approvals.grant (APP, 1000, "snapshots", uses);
         approvals.forget (APP);
-        assert (!approvals.granted (APP, 1000, "snapshots", uses));
+        assert_false (approvals.granted (APP, 1000, "snapshots", uses));
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -710,12 +747,15 @@ void test_grants () {
 void test_accounts () {
     var keep = new GenericSet<string> (str_hash, str_equal);
     Accounts.declared ("u oas-act-1 - \"x actions\" /nonexistent\ng oas-dev-2 -\nu other - - -\n", keep);
-    assert (keep.length == 2 && keep.contains ("oas-act-1") && keep.contains ("oas-dev-2"));
+    assert_cmpuint (keep.length, CompareOperator.EQ, 2);
+    assert_true (keep.contains ("oas-act-1"));
+    assert_true (keep.contains ("oas-dev-2"));
     try {
         var file = DirUtils.make_tmp ("accounts-XXXXXX") + "/passwd";
         FileUtils.set_contents (file, "root:x:0:0\noas-act-1:x:900:900\noas-old-3:x:901:901\n");
         var gone = Accounts.orphaned (file, keep);
-        assert (gone.length == 1 && gone["oas-old-3"] == "901");
+        assert_cmpuint (gone.length, CompareOperator.EQ, 1);
+        assert_cmpstr (gone["oas-old-3"], CompareOperator.EQ, "901");
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -755,16 +795,17 @@ void test_every_grant_is_shown () {
         // An action run as the person is theirs to know about too
         var caller = parse (example ().replace ("Capabilities=CAP_SYS_ADMIN;CAP_DAC_OVERRIDE;CAP_FOWNER\n",
                                                 "As=caller\n"));
-        assert (facts (caller).contains ("\"caller-actions\":[\"/usr/bin/btrfs"));
+        assert_true (facts (caller).contains ("\"caller-actions\":[\"/usr/bin/btrfs"));
     } catch (RegexError e) {
         error ("%s", e.message);
     }
 }
 
 void test_shareable () {
-    assert (Manifest.shareable ("/var/home/a/Pictures") && Manifest.shareable ("Pictures"));
+    assert_true (Manifest.shareable ("/var/home/a/Pictures"));
+    assert_true (Manifest.shareable ("Pictures"));
     foreach (unowned var bad in new string[] { "", "/var/home/a/.ssh", ".config", "Pictures/../.ssh", "a/.b/c" }) {
-        assert (!Manifest.shareable (bad));
+        assert_false (Manifest.shareable (bad));
     }
 }
 
@@ -778,12 +819,13 @@ void test_is_app () {
         foreach (unowned var path in yes) {
             var key = new KeyFile ();
             key.load_from_data (mine + path, -1, KeyFileFlags.NONE);
-            assert (paths.is_app (key, "com.example.App") && !paths.is_app (key, "com.example.Other"));
+            assert_true (paths.is_app (key, "com.example.App"));
+            assert_false (paths.is_app (key, "com.example.Other"));
         }
         foreach (unowned var path in no) {
             var key = new KeyFile ();
             key.load_from_data (mine + path, -1, KeyFileFlags.NONE);
-            assert (!paths.is_app (key, "com.example.App"));
+            assert_false (paths.is_app (key, "com.example.App"));
         }
     } catch (KeyFileError e) {
         error ("%s", e.message);
@@ -793,33 +835,37 @@ void test_is_app () {
 void test_identity () {
     string app, service;
     bool system;
-    assert (proxy_of ("0::/system.slice/oas-com.a.b_c_setup.proxy.service\n", 977, out app, out service, out system));
-    assert (app == "com.a.b_c" && service == "setup" && system);
+    assert_true (proxy_of ("0::/system.slice/oas-com.a.b_c_setup.proxy.service\n", 977, out app, out service, out system));
+    assert_cmpstr (app, CompareOperator.EQ, "com.a.b_c");
+    assert_cmpstr (service, CompareOperator.EQ, "setup");
+    assert_true (system);
     var own = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/oas-com.a.b_sync.task-proxy.service";
-    assert (proxy_of (own, 1000, out app, out service, out system));
-    assert (app == "com.a.b" && service == "sync" && !system);
+    assert_true (proxy_of (own, 1000, out app, out service, out system));
+    assert_cmpstr (app, CompareOperator.EQ, "com.a.b");
+    assert_cmpstr (service, CompareOperator.EQ, "sync");
+    assert_false (system);
     foreach (unowned var bad in new string[] {
         "0::/user.slice/user-1000.slice/user@1000.service/system.slice/oas-com.a.b_setup.proxy.service",
         "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.service/oas-com.a.b_setup.proxy.service",
         "0::/system.slice/x.service/oas-com.a.b_setup.proxy.service",
         "0::/user.slice/user-1001.slice/user@1001.service/app.slice/oas-com.a.b_setup.proxy.service",
         "0::/system.slice/oas-com.a.b_setup.service" }) {
-        assert (!proxy_of (bad, 1000, out app, out service, out system));
+        assert_false (proxy_of (bad, 1000, out app, out service, out system));
     }
     // Names that would have met when "-" divided them
-    assert (unit_name ("com.x.Foo", "bar-x") != unit_name ("com.x.Foo-bar", "x"));
+    assert_cmpstr (unit_name ("com.x.Foo", "bar-x"), CompareOperator.NE, unit_name ("com.x.Foo-bar", "x"));
 }
 
 void test_escalations () {
     var command = "Command=/usr/bin/btrfs;subvolume;snapshot;-r;{caller.home};{store}/auto-{id:time}";
     foreach (unowned var bad in new string[] { "Command=/usr/bin/{id:program}", "Command=/usr/bin/cat;{path:file}" }) {
-        assert (refused (changed (command, bad)));
+        assert_true (refused (changed (command, bad)));
     }
     foreach (unowned var path in new string[] { "/var/lib/oculus-services", "/var/lib", "/var/lib/flatpak/app" }) {
-        assert (refused (changed ("Write={store};", "Write=%s;".printf (path))));
+        assert_true (refused (changed ("Write={store};", "Write=%s;".printf (path))));
     }
     foreach (unowned var name in new string[] { "com.oculusdesktop.Services.com.x.y.z", "com.oculusdesktop.AppSchedules" }) {
-        assert (refused (changed ("Talk=org.freedesktop.FileManager1", "Talk=" + name)));
+        assert_true (refused (changed ("Talk=org.freedesktop.FileManager1", "Talk=" + name)));
     }
     foreach (unowned var id in new string[] { "org.freedesktop.login1", "com.oculusdesktop.appservices" }) {
         try {
@@ -837,13 +883,14 @@ void test_escalations () {
         paths.talk_offered = root;
         var manifest = parse (changed ("Write={store};", "Write={store};/var/home;"));
         var missing = string.joinv (",", paths.unoffered (manifest));
-        assert (missing.contains ("/usr/bin/btrfs") && missing.contains ("/var/home")
-                && missing.contains ("org.freedesktop.FileManager1"));
+        assert_true (missing.contains ("/usr/bin/btrfs"));
+        assert_true (missing.contains ("/var/home"));
+        assert_true (missing.contains ("org.freedesktop.FileManager1"));
         FileUtils.set_contents (Path.build_filename (root, "a.ini"),
                                 "[/usr/bin/btrfs]\n[org.freedesktop.FileManager1]\nBus=session\n"
                                 + "[/var/home]\nApp=%s\nWhen=boot\n".printf (APP));
         // Offered at boot only, and this action runs now
-        assert (string.joinv (",", paths.unoffered (manifest)) == "writing to /var/home");
+        assert_cmpstr (string.joinv (",", paths.unoffered (manifest)), CompareOperator.EQ, "writing to /var/home");
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -859,10 +906,10 @@ void test_active () {
         approvals.approve_user (APP, 1000, narrow);
         approvals.approve_user (APP, 1001, wide);
         approvals.activate (APP, wide);
-        assert (!FileUtils.test (approvals.active_path (APP, 1000), FileTest.EXISTS));
-        assert (FileUtils.test (approvals.active_path (APP, 1001), FileTest.EXISTS));
+        assert_false (FileUtils.test (approvals.active_path (APP, 1000), FileTest.EXISTS));
+        assert_true (FileUtils.test (approvals.active_path (APP, 1001), FileTest.EXISTS));
         approvals.activate (APP, narrow);
-        assert (FileUtils.test (approvals.active_path (APP, 1000), FileTest.EXISTS));
+        assert_true (FileUtils.test (approvals.active_path (APP, 1000), FileTest.EXISTS));
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -926,34 +973,36 @@ void test_units () {
     var generator = new Generator (parse (example ()), layout, "/copy");
     generator.generate ();
     var manager = generator.output["/etc/systemd/user/oas-com.example.App_manager.service"];
-    assert (manager.contains ("ExecStart=/copy/libexec/example-manager\n"));
-    assert (manager.contains ("ConditionPathExists=/var/lib/oculus-services/approvals/active/%U/com.example.App\n"));
-    assert (manager.contains ("ProtectHome=tmpfs") && manager.contains ("RestrictAddressFamilies=AF_UNIX\n"));
-    assert (manager.contains ("PrivateNetwork=yes\n"));
+    assert_true (manager.contains ("ExecStart=/copy/libexec/example-manager\n"));
+    assert_true (manager.contains ("ConditionPathExists=/var/lib/oculus-services/approvals/active/%U/com.example.App\n"));
+    assert_true (manager.contains ("ProtectHome=tmpfs"));
+    assert_true (manager.contains ("RestrictAddressFamilies=AF_UNIX\n"));
+    assert_true (manager.contains ("PrivateNetwork=yes\n"));
     foreach (unowned var home in new string[] { "read-only", "read-write" }) {
         var wider = new Generator (parse (changed ("Exec=libexec/example-manager\n",
                                                    "Exec=libexec/example-manager\nHome=" + home + "\n")),
                                    layout, "/copy");
         wider.generate ();
         var unit = wider.output["/etc/systemd/user/oas-com.example.App_manager.service"];
-        assert (unit.contains ("TemporaryFileSystem=%t:ro\n"));
-        assert (unit.contains ("-%h/.config/systemd") == (home == "read-write"));
+        assert_true (unit.contains ("TemporaryFileSystem=%t:ro\n"));
+        assert_true (unit.contains ("-%h/.config/systemd") == (home == "read-write"));
     }
     var proxy = generator.output["/etc/systemd/user/oas-com.example.App_manager.proxy.service"];
-    assert (proxy.contains ("--own=com.oculusdesktop.Services.com.example.App.manager"));
-    assert (proxy.contains ("--system --talk=com.oculusdesktop.AppServices"));
+    assert_true (proxy.contains ("--own=com.oculusdesktop.Services.com.example.App.manager"));
+    assert_true (proxy.contains ("--system --talk=com.oculusdesktop.AppServices"));
     var task = generator.output["/etc/systemd/user/oas-com.example.App_snapshot@.service"];
-    assert (task.contains ("ExecStart=/copy/libexec/example-snapshot %i\n"));
+    assert_true (task.contains ("ExecStart=/copy/libexec/example-snapshot %i\n"));
     var timer = generator.output["/etc/systemd/user/oas-com.example.App_snapshot_hourly.timer"];
-    assert (timer.contains ("OnCalendar=hourly\n") && timer.contains ("Unit=oas-com.example.App_snapshot@hourly.service"));
-    assert (generator.output["/etc/polkit-1/actions/com.example.App.policy"].contains ("com.example.App.rollback"));
-    assert (generator.output["/etc/dbus-1/oculus-session-services/com.oculusdesktop.Services.com.example.App.manager.service"] != null);
+    assert_true (timer.contains ("OnCalendar=hourly\n"));
+    assert_true (timer.contains ("Unit=oas-com.example.App_snapshot@hourly.service"));
+    assert_true (generator.output["/etc/polkit-1/actions/com.example.App.policy"].contains ("com.example.App.rollback"));
+    assert_nonnull (generator.output["/etc/dbus-1/oculus-session-services/com.oculusdesktop.Services.com.example.App.manager.service"]);
     // No system service: no account but the one its root actions run as, and no rules
     var accounts = generator.output["/etc/sysusers.d/oas-action-com.example.App.conf"];
-    assert (accounts.has_prefix ("u " + action_account ("com.example.App") + " "));
+    assert_true (accounts.has_prefix ("u " + action_account ("com.example.App") + " "));
     foreach (unowned var path in generator.output.get_keys ()) {
-        assert (!path.has_prefix ("/etc/sysusers.d") || path.has_prefix ("/etc/sysusers.d/oas-action-"));
-        assert (!path.has_prefix ("/etc/polkit-1/rules.d"));
+        assert_true (!path.has_prefix ("/etc/sysusers.d") || path.has_prefix ("/etc/sysusers.d/oas-action-"));
+        assert_false (path.has_prefix ("/etc/polkit-1/rules.d"));
     }
 }
 
@@ -961,22 +1010,22 @@ void test_approvals () {
     try {
         var approvals = new Approvals (DirUtils.make_tmp ("approvals-XXXXXX"));
         var access = Access.of (parse (example ()));
-        assert (approvals.missing_machine (APP, access).length > 0);
+        assert_cmpint (approvals.missing_machine (APP, access).length, CompareOperator.GT, 0);
         approvals.approve_machine (APP, access);
-        assert (approvals.missing_machine (APP, access).length == 0);
-        assert (approvals.missing_personal (APP, 1000, access).length > 0);
+        assert_cmpint (approvals.missing_machine (APP, access).length, CompareOperator.EQ, 0);
+        assert_cmpint (approvals.missing_personal (APP, 1000, access).length, CompareOperator.GT, 0);
         approvals.approve_user (APP, 1000, access);
-        assert (approvals.missing_personal (APP, 1000, access).length == 0);
-        assert (approvals.missing_personal (APP, 1001, access).length > 0);
+        assert_cmpint (approvals.missing_personal (APP, 1000, access).length, CompareOperator.EQ, 0);
+        assert_cmpint (approvals.missing_personal (APP, 1001, access).length, CompareOperator.GT, 0);
 
         // Narrowing shrinks the record, so going back to the wider version asks again
         var narrow = Access.of (parse (changed ("Capabilities=CAP_SYS_ADMIN\n", "Capabilities=\n")));
         approvals.narrow (APP, narrow);
-        assert (approvals.missing_machine (APP, narrow).length == 0);
-        assert (approvals.missing_machine (APP, access).length > 0);
+        assert_cmpint (approvals.missing_machine (APP, narrow).length, CompareOperator.EQ, 0);
+        assert_cmpint (approvals.missing_machine (APP, access).length, CompareOperator.GT, 0);
 
         approvals.forget (APP);
-        assert (approvals.missing_personal (APP, 1000, access).length > 0);
+        assert_cmpint (approvals.missing_personal (APP, 1000, access).length, CompareOperator.GT, 0);
     } catch (Error e) {
         error ("%s", e.message);
     }
@@ -986,21 +1035,21 @@ void test_translations () {
     var manifest = parse (changed ("Description=Roll your whole home folder back at restart",
         "Description=Roll your whole home folder back at restart\nDescription[de]=Zurücksetzen"));
     var text = facts (manifest);
-    assert (text.contains ("\"translations\":{\"de\":\"Zurücksetzen\"}"));
+    assert_true (text.contains ("\"translations\":{\"de\":\"Zurücksetzen\"}"));
     // A translation is not access: adding one asks nobody again
-    assert (Access.of (manifest).digest () == Access.of (parse (example ())).digest ());
+    assert_cmpstr (Access.of (manifest).digest (), CompareOperator.EQ, Access.of (parse (example ())).digest ());
     var generator = new Generator (manifest, new Layout (), "/files");
     generator.generate ();
     var found = false;
     foreach (unowned var content in generator.output.get_values ()) {
         found = found || content.contains ("<message xml:lang=\"de\">Zurücksetzen</message>");
     }
-    assert (found);
+    assert_true (found);
     try {
         Manifest.parse (manifest.app_id, changed ("Actions=rollback;", "Actions=rollback;\nDescription[de]="));
         assert_not_reached ();
     } catch (ManifestError e) {
-        assert (e is ManifestError.INVALID);
+        assert_true (e is ManifestError.INVALID);
     }
 }
 
@@ -1009,33 +1058,37 @@ void test_system_schedules () {
     var manifest = parse (text);
     var saved = new KeyFile ();
     // The default, one changed, one added and one removed
-    assert (timings (manifest, saved, true).length == 1 && timings (manifest, saved, false).length == 0);
+    assert_cmpint (timings (manifest, saved, true).length, CompareOperator.EQ, 1);
+    assert_cmpint (timings (manifest, saved, false).length, CompareOperator.EQ, 0);
     saved.set_string_list ("snapshot.hourly", "OnCalendar", { "daily" });
     saved.set_boolean ("snapshot.hourly", "Enabled", true);
     saved.set_string_list ("snapshot.extra", "Cron", { "0 1 * * *" });
     saved.set_boolean ("snapshot.extra", "Enabled", false);
     var found = timings (manifest, saved, true);
-    assert (found.length == 2 && found[0].enabled && found[0].on_calendar[0] == "daily");
+    assert_cmpint (found.length, CompareOperator.EQ, 2);
+    assert_true (found[0].enabled);
+    assert_cmpstr (found[0].on_calendar[0], CompareOperator.EQ, "daily");
     var generator = new Generator (manifest, new Layout (), "/files");
     generator.overrides = saved;
     generator.generate ();
     var all = new StringBuilder ();
     generator.output.foreach ((path, content) => all.append (path).append (content));
-    assert (all.str.contains ("OnCalendar=daily") && all.str.contains ("_snapshot_extra.timer"));
-    assert (all.str.contains (".schedule.snapshot\">"));
+    assert_true (all.str.contains ("OnCalendar=daily"));
+    assert_true (all.str.contains ("_snapshot_extra.timer"));
+    assert_true (all.str.contains (".schedule.snapshot\">"));
     saved.set_boolean ("snapshot.hourly", "Removed", true);
-    assert (timings (manifest, saved, true).length == 1);
+    assert_cmpint (timings (manifest, saved, true).length, CompareOperator.EQ, 1);
 
     // Letting more people change it is wider access
     var strict = Access.of (parse (changed ("Type=user\nActivation=timer", "Type=system\nActivation=timer")));
-    assert (Access.beyond (Access.of (manifest).machine, strict.machine).length > 0);
-    assert (Access.beyond (strict.machine, Access.of (manifest).machine).length == 0);
+    assert_cmpint (Access.beyond (Access.of (manifest).machine, strict.machine).length, CompareOperator.GT, 0);
+    assert_cmpint (Access.beyond (strict.machine, Access.of (manifest).machine).length, CompareOperator.EQ, 0);
     try {
         Manifest.parse (manifest.app_id, changed ("Type=user\nActivation=timer",
                                                   "Type=user\nScheduleAuth=yes\nActivation=timer"));
         assert_not_reached ();
     } catch (ManifestError e) {
-        assert (e is ManifestError.INVALID);
+        assert_true (e is ManifestError.INVALID);
     }
 }
 
@@ -1045,15 +1098,15 @@ void test_extra_data_size () {
         var one = new KeyFile ();
         one.load_from_data ("[Runtime]\nname=a\n\n[Extra Data]\nname=image.zip\nchecksum=00\nsize=1191198089\n"
                             + "uri=https://example.invalid/size\n", -1, KeyFileFlags.NONE);
-        assert (AppServices.Downloads.extra_data_size (one) == 1191198089);
+        assert_cmpuint64 (AppServices.Downloads.extra_data_size (one), CompareOperator.EQ, 1191198089);
         var several = new KeyFile ();
         several.load_from_data ("[Extra Data]\nname=a\nsize=10\nname1=b\nsize1=200\nsize2=3000\n", -1,
                                 KeyFileFlags.NONE);
-        assert (AppServices.Downloads.extra_data_size (several) == 3210);
+        assert_cmpuint64 (AppServices.Downloads.extra_data_size (several), CompareOperator.EQ, 3210);
         var none = new KeyFile ();
         none.load_from_data ("[Runtime]\nname=a\n", -1, KeyFileFlags.NONE);
-        assert (AppServices.Downloads.extra_data_size (none) == 0);
-        assert (AppServices.Downloads.extra_data_size (null) == 0);
+        assert_cmpuint64 (AppServices.Downloads.extra_data_size (none), CompareOperator.EQ, 0);
+        assert_cmpuint64 (AppServices.Downloads.extra_data_size (null), CompareOperator.EQ, 0);
     } catch (Error e) {
         Test.fail_printf ("%s", e.message);
     }
