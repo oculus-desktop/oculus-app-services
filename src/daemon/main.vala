@@ -20,6 +20,8 @@ int main (string[] args) {
         try {
             var executor = new AppServices.Executor (connection, manager);
             connection.register_object ("/com/oculusdesktop/AppServices", executor);
+            connection.register_object ("/com/oculusdesktop/AppFeatures", new AppServices.Features (executor));
+            Bus.own_name_on_connection (connection, "com.oculusdesktop.AppFeatures", BusNameOwnerFlags.NONE);
             // Agents answer this by reloading, and stopping what is no longer there
             manager.units_changed.connect (() => executor.approvals_changed ());
         } catch (IOError e) {

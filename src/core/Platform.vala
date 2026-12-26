@@ -63,6 +63,10 @@ namespace AppServices {
                     }
                 }
             }
+            // What the host component does for apps itself
+            foreach (unowned var feature in FEATURES) {
+                lines.add ("feature " + feature);
+            }
             lines.sort (strcmp);
             var text = new StringBuilder ();
             text.append_printf ("version %s\n", version);
@@ -204,6 +208,11 @@ namespace AppServices {
             return NamedBus.load (directory, name, app_id) != null;
         }
 
+        /* A running system has what this component has */
+        public bool has_feature (string feature) {
+            return listed == null || listed.contains ("feature " + feature);
+        }
+
         /* Why `service` can't run here, or nothing if it can */
         public string[] missing (Manifest manifest, Service service) {
             string[] reasons = {};
@@ -235,6 +244,11 @@ namespace AppServices {
         public string[] assess (Manifest manifest) {
             var found = new GenericSet<string> (str_hash, str_equal);
             string[] result = {};
+            foreach (unowned var feature in manifest.features ()) {
+                if (!has_feature (feature)) {
+                    result += "\"%s\"".printf (feature_title (feature));
+                }
+            }
             foreach (unowned var s in manifest.services.data) {
                 var reasons = missing (manifest, s);
                 // A service is no use without the one it uses

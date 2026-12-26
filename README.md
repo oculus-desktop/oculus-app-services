@@ -51,6 +51,25 @@ or path, with `App=` to limit it to one app.
 `[Policy x]` has `Name=`, `Description=`, `Capabilities=`, `Auth=` and `Persist=`. `ListGrants` and `RevokeGrant` on
 `com.oculusdesktop.AppServices` list and remove what persists.
 
+## What the host does for an app itself
+
+`[Manifest]` may hold `IdentifyCallers=yes` and `VerifyUser=yes`, in a policy with or without services. Each person
+allows them for themselves, as part of approving the app (a supervised account needs a parent), and may take them back.
+The app needs `--system-talk-name=com.oculusdesktop.AppFeatures`, and asks at `/com/oculusdesktop/AppFeatures`, interface
+`com.oculusdesktop.AppFeatures`. The name is apart from `com.oculusdesktop.AppServices`, which Flatpak gives to no
+sandbox: it has these two methods and nothing else.
+
+| Method | Answers |
+|---|---|
+| `IdentifyCaller (h pidfd) -> (s app_id, s name)` | which app that process is: an installed app by its sandbox, or a program of the read-only image by its path (not a shell or interpreter). Empty when that can't be told |
+| `VerifyUser () -> (b)` | whether the person just gave their password or PIN; asked every time |
+
+A program the person runs outside a sandbox can start an installed app with arguments of its own, and so act as it.
+
+`SetFeature` turns one on or off for the caller, `SetFeatureFor` for another account (an administrator or parent, whose
+"off" the person cannot undo), `ListFeatures` shows how they stand, and `ListGrants` / `RevokeGrant` carry them as
+`feature:<name>`. `provides` lists `feature identify-callers` and `feature verify-user`.
+
 ## What a service may have
 
 Everything is declared in the policy, shown before approval, and refused if unknown.

@@ -390,7 +390,7 @@ void test_upgrade () {
         assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/env"), 0755), CompareOperator.EQ, 0);
         assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/python3"), 0755), CompareOperator.EQ, 0);
         var list = new Platform ("27.0", root).list ();
-        assert_cmpstr (list, CompareOperator.EQ, "version 27.0\nbus smbus\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
+        assert_cmpstr (list, CompareOperator.EQ, "version 27.0\nbus smbus\nfeature identify-callers\nfeature verify-user\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
                 + "program /usr/bin/env\nprogram /usr/bin/python3\n");
 
         var apps = Path.build_filename (root, "apps");
@@ -1146,8 +1146,173 @@ void test_extra_data_size () {
     }
 }
 
+const string VAULT = "com.example.Vault";
+const string FEATURES_ONLY = "[Manifest]\nApp=com.example.Vault\nIdentifyCallers=yes\nVerifyUser=yes\n";
+
+/* A policy that only has features: no services needed, each person allows them */
+void test_features () {
+    try {
+        var manifest = Manifest.parse (VAULT, FEATURES_ONLY);
+        assert_cmpstr (string.joinv (" ", manifest.features ()), CompareOperator.EQ, "identify-callers verify-user");
+
+        var access = Access.of (manifest);
+        assert_cmpint (access.machine_grants ().length, CompareOperator.EQ, 0);
+        assert_cmpstr (string.joinv (" ", access.personal_grants ()), CompareOperator.EQ,
+                       "feature:identify-callers feature:verify-user");
+
+        var told = facts (manifest);
+        assert_true (told.contains ("\"identify-callers\":true"));
+        var one = Manifest.parse (VAULT, "[Manifest]\nApp=com.example.Vault\nVerifyUser=yes\n");
+        assert_true (facts (one).contains ("\"identify-callers\":false"));
+
+        // An update that adds one marks it
+        var marked = marked_facts (manifest, { "feature:identify-callers" }, new Access (), Access.of (one));
+        var changed = Json.from_string (marked).get_object ().get_object_member ("changed");
+        assert_true (changed.has_member ("identify-callers"));
+        assert_false (changed.has_member ("verify-user"));
+
+        // Nothing of it runs on the computer
+        var generator = new Generator (manifest, new Layout (), "/nowhere");
+        generator.generate ();
+        assert_cmpuint (generator.output.length, CompareOperator.EQ, 0);
+
+        // Signing and upgrades hold it against what a release has
+        var old = Platform.from_list ("version 27.0\nlibrary libc.so.6\n");
+        assert_cmpint (old.assess (manifest).length, CompareOperator.EQ, 2);
+        var current = Platform.from_list ("version 27.0\nfeature identify-callers\nfeature verify-user\n");
+        assert_cmpint (current.assess (manifest).length, CompareOperator.EQ, 0);
+    } catch (Error e) {
+        Test.fail_printf ("%s", e.message);
+    }
+
+    try {
+        Manifest.parse (VAULT, "[Manifest]\nApp=com.example.Vault\nVerifyUser=no\n");
+        Test.fail_printf ("An app with nothing for the host to do was accepted");
+    } catch (ManifestError e) {
+        assert_true (e.message.contains ("No services"));
+    }
+}
+
+void test_feature_switches () {
+    try {
+        var folder = DirUtils.make_tmp ("switches-XXXXXX");
+        var approvals = new Approvals (folder);
+        var access = Access.of (Manifest.parse (VAULT, FEATURES_ONLY));
+        assert_false (approvals.allows (VAULT, 1000, IDENTIFY_CALLERS));
+
+        approvals.approve_user (VAULT, 1000, access);
+        assert_true (approvals.allows (VAULT, 1000, IDENTIFY_CALLERS));
+        assert_false (approvals.allows (VAULT, 1001, IDENTIFY_CALLERS));
+
+        // Turning one off leaves the other, and the approval itself
+        approvals.turn_off (VAULT, 1000, IDENTIFY_CALLERS);
+        approvals.turn_off (VAULT, 1000, VERIFY_USER);
+        approvals.allow_feature (VAULT, 1000, VERIFY_USER);
+        assert_false (approvals.allows (VAULT, 1000, IDENTIFY_CALLERS));
+        assert_true (approvals.allows (VAULT, 1000, VERIFY_USER));
+        assert_cmpint (approvals.missing_personal (VAULT, 1000, access).length, CompareOperator.EQ, 0);
+
+        // What a parent turned off, the person's own switch does not bring back
+        approvals.block (VAULT, 1000, IDENTIFY_CALLERS, true);
+        approvals.allow_feature (VAULT, 1000, IDENTIFY_CALLERS);
+        assert_true (approvals.blocked (VAULT, 1000, IDENTIFY_CALLERS));
+        assert_false (approvals.allows (VAULT, 1000, IDENTIFY_CALLERS));
+        approvals.block (VAULT, 1000, IDENTIFY_CALLERS, false);
+        assert_true (approvals.allows (VAULT, 1000, IDENTIFY_CALLERS));
+
+        // Removing the app forgets all of it
+        approvals.block (VAULT, 1000, VERIFY_USER, true);
+        approvals.turn_off (VAULT, 1000, IDENTIFY_CALLERS);
+        approvals.forget (VAULT);
+        assert_false (approvals.blocked (VAULT, 1000, VERIFY_USER));
+        approvals.approve_user (VAULT, 1000, access);
+        assert_true (approvals.allows (VAULT, 1000, IDENTIFY_CALLERS));
+        remove_tree (folder);
+    } catch (Error e) {
+        Test.fail_printf ("%s", e.message);
+    }
+}
+
+/* A process table and an image of our own: who can be told apart, and who is nobody */
+void test_callers () {
+    try {
+        var folder = DirUtils.make_tmp ("callers-XXXXXX");
+        var paths = new Paths ();
+        paths.root = Path.build_filename (folder, "image");
+        paths.proc = Path.build_filename (folder, "proc");
+        paths.fdinfo = Path.build_filename (folder, "fdinfo");
+        paths.flatpak = Path.build_filename (folder, "flatpak");
+        foreach (unowned var program in new string[] { "usr/bin/tool", "usr/bin/dbus-send", "usr/bin/bash", "usr/bin/python3",
+                                                       "usr/local/bin/mine", "home/sam/bin/tool" }) {
+            var path = Path.build_filename (paths.root, program);
+            DirUtils.create_with_parents (Path.get_dirname (path), 0755);
+            FileUtils.set_contents (path, program);
+        }
+        var applications = Path.build_filename (paths.root, "usr/share/applications");
+        DirUtils.create_with_parents (applications, 0755);
+        FileUtils.set_contents (Path.build_filename (applications, "tool.desktop"),
+                                "[Desktop Entry]\nType=Application\nName=The Tool\nExec=tool %U\n");
+
+        uint pid = 0;
+        foreach (unowned var program in new string[] { "usr/bin/tool", "usr/bin/dbus-send", "usr/bin/bash", "usr/bin/python3",
+                                                       "usr/local/bin/mine", "home/sam/bin/tool" }) {
+            var process = Path.build_filename (paths.proc, (++pid).to_string ());
+            DirUtils.create_with_parents (process, 0755);
+            File.new_for_path (Path.build_filename (process, "root")).make_symbolic_link (paths.root);
+            File.new_for_path (Path.build_filename (process, "exe"))
+                .make_symbolic_link (Path.build_filename (paths.root, program));
+        }
+        assert_cmpstr (Callers.system_program (paths, 1), CompareOperator.EQ, "/usr/bin/tool");
+        assert_cmpstr (Callers.program_name (paths, "/usr/bin/tool"), CompareOperator.EQ, "The Tool");
+        assert_cmpstr (Callers.program_name (paths, "/usr/bin/other"), CompareOperator.EQ, "other");
+        for (uint other = 2; other <= pid; other++) {
+            assert_true (Callers.system_program (paths, other) == null);
+        }
+        assert_true (Callers.system_program (paths, 99) == null);
+
+        // A container has a root of its own, however its programs are named
+        var container = Path.build_filename (paths.proc, "20");
+        var theirs = Path.build_filename (folder, "container");
+        DirUtils.create_with_parents (container, 0755);
+        DirUtils.create_with_parents (Path.build_filename (theirs, "usr/bin"), 0755);
+        FileUtils.set_contents (Path.build_filename (theirs, "usr/bin/tool"), "other");
+        File.new_for_path (Path.build_filename (container, "root")).make_symbolic_link (theirs);
+        File.new_for_path (Path.build_filename (container, "exe"))
+            .make_symbolic_link (Path.build_filename (theirs, "usr/bin/tool"));
+        assert_true (Callers.system_program (paths, 20) == null);
+
+        // Sandboxes: only one of the system installation's apps is that app
+        foreach (var entry in new string[] { "30 com.example.App " + paths.flatpak + "/app/com.example.App/x/files",
+                                             "31 com.example.App /home/sam/.local/share/flatpak/app/x/files" }) {
+            var words = entry.split (" ");
+            var root = Path.build_filename (paths.proc, words[0], "root");
+            DirUtils.create_with_parents (root, 0755);
+            FileUtils.set_contents (Path.build_filename (root, ".flatpak-info"),
+                                    "[Application]\nname=%s\n[Instance]\napp-path=%s\n".printf (words[1], words[2]));
+        }
+        assert_true (Callers.sandboxed (paths, 30));
+        assert_cmpstr (Callers.installed_app (paths, 30), CompareOperator.EQ, "com.example.App");
+        assert_true (Callers.installed_app (paths, 31) == null);
+        assert_true (Callers.installed_app (paths, 1) == null);
+        assert_true (Callers.system_program (paths, 30) == null);
+
+        DirUtils.create_with_parents (paths.fdinfo, 0755);
+        FileUtils.set_contents (Path.build_filename (paths.fdinfo, "7"), "pos:\t0\nPid:\t30\n");
+        FileUtils.set_contents (Path.build_filename (paths.fdinfo, "8"), "Pid:\t-1\n");
+        assert_cmpuint (Callers.pid_of_handle (paths, 7), CompareOperator.EQ, 30);
+        assert_cmpuint (Callers.pid_of_handle (paths, 8), CompareOperator.EQ, 0);
+        assert_cmpuint (Callers.pid_of_handle (paths, 9), CompareOperator.EQ, 0);
+        remove_tree (folder);
+    } catch (Error e) {
+        Test.fail_printf ("%s", e.message);
+    }
+}
+
 int main (string[] args) {
     Test.init (ref args);
+    Test.add_func ("/features", test_features);
+    Test.add_func ("/feature-switches", test_feature_switches);
+    Test.add_func ("/callers", test_callers);
     Test.add_func ("/parse", test_parse);
     Test.add_func ("/refusals", test_refusals);
     Test.add_func ("/access", test_access);

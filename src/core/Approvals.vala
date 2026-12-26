@@ -275,6 +275,71 @@ namespace AppServices {
             return result;
         }
 
+        /* A feature that was allowed and then turned off: by the person (`off`), or by an administrator or parent
+         * (`blocked`), which the person cannot undo. One feature a line. */
+        private string switch_path (string kind, string app_id, uint uid) {
+            return Path.build_filename (directory, kind, uid.to_string (), app_id);
+        }
+
+        private bool listed (string kind, string app_id, uint uid, string feature) {
+            var path = switch_path (kind, app_id, uid);
+            try {
+                if (!FileUtils.test (path, FileTest.EXISTS)) {
+                    return false;
+                }
+                string text;
+                FileUtils.get_contents (path, out text);
+                return feature in text.split ("\n");
+            } catch (FileError e) {
+                // Unreadable is turned off
+                warning ("Could not read %s: %s", path, e.message);
+                return true;
+            }
+        }
+
+        private void list (string kind, string app_id, uint uid, string feature, bool present) throws Error {
+            var text = new StringBuilder ();
+            foreach (unowned var other in FEATURES) {
+                if (other == feature ? present : listed (kind, app_id, uid, other)) {
+                    text.append (other).append_c ('\n');
+                }
+            }
+            var path = switch_path (kind, app_id, uid);
+            if (text.len == 0) {
+                FileUtils.unlink (path);
+                return;
+            }
+            if (DirUtils.create_with_parents (Path.get_dirname (path), 0755) != 0) {
+                throw new IOError.FAILED ("Could not create %s", Path.get_dirname (path));
+            }
+            FileUtils.set_contents_full (path, text.str, -1, FileSetContentsFlags.CONSISTENT, 0644);
+        }
+
+        public bool blocked (string app_id, uint uid, string feature) {
+            return listed ("blocked", app_id, uid, feature);
+        }
+
+        /* Whether the app may use `feature` for this person now */
+        public bool allows (string app_id, uint uid, string feature) {
+            return user (app_id, uid).personal.contains ("feature:" + feature) && !listed ("off", app_id, uid, feature)
+                   && !blocked (app_id, uid, feature);
+        }
+
+        public void allow_feature (string app_id, uint uid, string feature) throws Error {
+            var record = user (app_id, uid);
+            record.personal.add ("feature:" + feature);
+            approve_user (app_id, uid, record);
+            list ("off", app_id, uid, feature, false);
+        }
+
+        public void turn_off (string app_id, uint uid, string feature) throws Error {
+            list ("off", app_id, uid, feature, true);
+        }
+
+        public void block (string app_id, uint uid, string feature, bool block) throws Error {
+            list ("blocked", app_id, uid, feature, block);
+        }
+
         /* The app was removed: installing it again asks again */
         public void forget (string app_id) {
             try {
@@ -288,6 +353,17 @@ namespace AppServices {
                 }
             } catch (FileError e) {
                 // Nothing was kept
+            }
+            foreach (unowned var kind in new string[] { "off", "blocked" }) {
+                try {
+                    var dir = Dir.open (Path.build_filename (directory, kind));
+                    string? name;
+                    while ((name = dir.read_name ()) != null) {
+                        FileUtils.unlink (Path.build_filename (directory, kind, name, app_id));
+                    }
+                } catch (FileError e) {
+                    // Nothing was turned off
+                }
             }
             FileUtils.unlink (machine_path (app_id));
             foreach (var uid in users ()) {

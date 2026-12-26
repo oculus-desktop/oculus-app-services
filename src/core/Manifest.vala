@@ -146,7 +146,7 @@ namespace AppServices {
             "/var/lib/containers", "/var/lib/machines", "/var/lib/sddm", "/var/lib/gdm", "/var/lib/lightdm"
         };
         /* Programs that run whatever they are given, which would make a "declared command" mean anything */
-        private const string[] RUNNERS = {
+        internal const string[] RUNNERS = {
             "sh", "bash", "dash", "zsh", "fish", "csh", "tcsh", "ksh", "env", "xargs", "find", "awk", "gawk", "sed",
             "busybox", "perl", "ruby", "node", "lua", "gdb", "nsenter", "unshare", "chroot", "sudo", "su",
             "runuser", "pkexec", "systemd-run", "systemctl", "busctl", "gdbus", "flatpak", "flatpak-spawn", "ssh",
@@ -164,7 +164,8 @@ namespace AppServices {
         /* Talking to these is a way out of any sandbox. What may be talked to at all is the image's (talk.d). */
         private const string[] FORBIDDEN_TALK = {
             "org.freedesktop.systemd1", "org.freedesktop.Flatpak", "org.freedesktop.DBus",
-            "com.oculusdesktop.AppServices", "org.freedesktop.impl.portal.PermissionStore"
+            "com.oculusdesktop.AppServices", "com.oculusdesktop.AppFeatures",
+            "org.freedesktop.impl.portal.PermissionStore"
         };
 
         public string app_id;
@@ -175,6 +176,22 @@ namespace AppServices {
         public GenericArray<Policy> policies = new GenericArray<Policy> ();
         public GenericArray<Action> actions = new GenericArray<Action> ();
         public GenericArray<DeviceSet> devices = new GenericArray<DeviceSet> ();
+        /* `[Manifest] IdentifyCallers=yes` and `VerifyUser=yes`: what the host does for the app itself when it asks.
+         * Each person allows them, and may take them back. */
+        public bool identify_callers = false;
+        public bool verify_user = false;
+
+        /* Those the app declares */
+        public string[] features () {
+            string[] result = {};
+            if (identify_callers) {
+                result += IDENTIFY_CALLERS;
+            }
+            if (verify_user) {
+                result += VERIFY_USER;
+            }
+            return result;
+        }
 
         public Service? service (string name) {
             foreach (unowned var s in services.data) {
@@ -328,7 +345,9 @@ namespace AppServices {
                 foreach (unowned var group in file.get_groups ()) {
                     var parts = group.split (" ");
                     if (group == "Manifest") {
-                        check_keys (file, group, { "App" });
+                        check_keys (file, group, { "App", "IdentifyCallers", "VerifyUser" });
+                        manifest.identify_callers = boolean (file, group, "IdentifyCallers", false);
+                        manifest.verify_user = boolean (file, group, "VerifyUser", false);
                         manifest.signed_for = optional (file, group, "App");
                     } else if (parts.length != 2) {
                         throw new ManifestError.INVALID ("Unknown group [%s]", group);
@@ -365,7 +384,7 @@ namespace AppServices {
             foreach (unowned var a in actions.data) {
                 hooks = hooks || a.when == "install" || a.when == "uninstall";
             }
-            if (services.length == 0 && !hooks) {
+            if (services.length == 0 && !hooks && features ().length == 0) {
                 throw new ManifestError.INVALID ("No services");
             }
             foreach (unowned var s in services.data) {

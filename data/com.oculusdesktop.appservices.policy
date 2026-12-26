@@ -26,9 +26,20 @@
     </defaults>
   </action>
 
+  <!-- For an app that was allowed to ask (VerifyUser=yes). Never remembered; the message names the app. -->
+  <action id="com.oculusdesktop.appservices.verify-user">
+    <description>Confirm it is you for an app</description>
+    <message>Authentication is required to let this app continue</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+
   <action id="com.oculusdesktop.appservices.approve-personal">
-    <description>Allow an app's background services</description>
-    <message>Authentication is required to let this app run its background services for you</message>
+    <description>Allow what an app asks for</description>
+    <message>Authentication is required to allow what this app asks for</message>
     <defaults>
       <allow_any>auth_self</allow_any>
       <allow_inactive>auth_self</allow_inactive>

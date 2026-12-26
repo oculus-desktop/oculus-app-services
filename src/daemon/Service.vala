@@ -3,13 +3,36 @@
  * SPDX-FileCopyrightText: 2026 Oculus Desktop
  */
 
-/* com.oculusdesktop.AppServices on the system bus. Who is asking is always read from the connection: an app's service
+/* com.oculusdesktop.AppServices and com.oculusdesktop.AppFeatures on the system bus. Who is asking is always read from the connection: an app's service
  * is known by the unit its process is in, a person by their uid. */
 namespace AppServices {
     [DBus (name = "com.oculusdesktop.AppServices.Error")]
     public errordomain ServiceError {
         NOT_ALLOWED,
         FAILED
+    }
+
+    /* What the host does for an app itself, under a name of its own: Flatpak gives no sandbox the name of the service
+     * that manages what is allowed, and lets this one through to an app that declares it. */
+    [DBus (name = "com.oculusdesktop.AppFeatures")]
+    public class Features : Object {
+        private Executor executor;
+
+        public Features (Executor executor) {
+            this.executor = executor;
+        }
+
+        /* For an app allowed to identify other apps: which one the process `process` (a pidfd) is. Both are empty when
+         * that can't be told, or it is another account's. */
+        public async void identify_caller (UnixInputStream process, BusName sender, out string app_id,
+                                           out string name) throws Error {
+            yield executor.identify_caller (process, sender, out app_id, out name);
+        }
+
+        /* For an app allowed to: whether the person at the computer gave their password or PIN just now */
+        public async bool verify_user (BusName sender) throws Error {
+            return yield executor.verify_user (sender);
+        }
     }
 
     [DBus (name = "com.oculusdesktop.AppServices")]
@@ -47,6 +70,144 @@ namespace AppServices {
         private async uint pid_of (string sender) throws Error {
             var reply = yield ask_bus ("GetConnectionUnixProcessID", sender, new VariantType ("(u)"));
             return reply.get_child_value (0).get_uint32 ();
+        }
+
+        /* The methods below manage what is allowed. No app in a sandbox gets to them, even one an override let through
+         * to this name. */
+        private async void require_host (string sender) throws Error {
+            if (Callers.sandboxed (manager.paths, yield pid_of (sender))) {
+                throw new ServiceError.NOT_ALLOWED ("An app may not ask this");
+            }
+        }
+
+        /* The installed app `sender` is, if this person lets it use `feature` */
+        private async string asker (string sender, string feature, out uint uid) throws Error {
+            uid = yield uid_of (sender);
+            var app_id = Callers.installed_app (manager.paths, yield pid_of (sender));
+            var manifest = app_id != null ? manager.manifest (app_id) : null;
+            if (manifest == null || !(feature in manifest.features ())
+                || !manager.approvals.allows (app_id, uid, feature)) {
+                throw new ServiceError.NOT_ALLOWED ("Not allowed to %s", feature_title (feature).down ());
+            }
+            return app_id;
+        }
+
+        [DBus (visible = false)]
+        public async void identify_caller (UnixInputStream process, BusName sender, out string app_id,
+                                           out string name) throws Error {
+            app_id = "";
+            name = "";
+            uint uid;
+            yield asker (sender, IDENTIFY_CALLERS, out uid);
+            var pid = Callers.pid_of_handle (manager.paths, process.fd);
+            Posix.Stat info;
+            if (pid == 0) {
+                return;
+            }
+            if (Posix.stat (Path.build_filename (manager.paths.proc, pid.to_string ()), out info) != 0) {
+                return;
+            }
+            if (info.st_uid != uid) {
+                return;
+            }
+            string found = "", title = "";
+            if (Callers.sandboxed (manager.paths, pid)) {
+                found = Callers.installed_app (manager.paths, pid) ?? "";
+                title = found != "" ? this.app_name (found) : "";
+            } else {
+                found = Callers.system_program (manager.paths, pid) ?? "";
+                title = found != "" ? Callers.program_name (manager.paths, found) : "";
+            }
+            // Its number may have gone to another process while it was looked at
+            if (Callers.pid_of_handle (manager.paths, process.fd) == pid) {
+                app_id = found;
+                name = title;
+            }
+        }
+
+        [DBus (visible = false)]
+        public async bool verify_user (BusName sender) throws Error {
+            uint uid;
+            var app_id = yield asker (sender, VERIFY_USER, out uid);
+            var details = new HashTable<string, string> (str_hash, str_equal);
+            details["polkit.message"] = "Confirm it's you to let %s continue".printf (app_name (app_id))
+                .replace ("$(", "$ (");
+            return yield authorized (sender, "com.oculusdesktop.appservices.verify-user", details);
+        }
+
+        /* JSON: what each installed app declares of the features, and how that stands for `user` */
+        public async string list_features (uint user, BusName sender) throws Error {
+            yield require_host (sender);
+            var builder = new Json.Builder ();
+            builder.begin_array ();
+            foreach (unowned var app_id in manager.with_features ()) {
+                var manifest = manager.manifest (app_id);
+                foreach (unowned var feature in manifest.features ()) {
+                    builder.begin_object ();
+                    builder.set_member_name ("app").add_string_value (app_id);
+                    builder.set_member_name ("app-name").add_string_value (app_name (app_id));
+                    builder.set_member_name ("feature").add_string_value (feature);
+                    builder.set_member_name ("name").add_string_value (feature_title (feature));
+                    builder.set_member_name ("description").add_string_value (feature_detail (feature));
+                    builder.set_member_name ("allowed").add_boolean_value (
+                        manager.approvals.allows (app_id, user, feature));
+                    builder.set_member_name ("blocked").add_boolean_value (
+                        manager.approvals.blocked (app_id, user, feature));
+                    builder.end_object ();
+                }
+            }
+            builder.end_array ();
+            return Json.to_string (builder.get_root (), false);
+        }
+
+        private void check_feature (string app_id, string feature) throws Error {
+            var manifest = GLib.Application.id_is_valid (app_id) ? manager.manifest (app_id) : null;
+            if (manifest == null || !(feature in manifest.features ())) {
+                throw new ServiceError.FAILED ("%s does not ask for that", app_id);
+            }
+        }
+
+        /* A person's own switch. Turning off needs no password; turning on asks as approving does, which on a
+         * supervised account is a parent's. */
+        public async void set_feature (string app_id, string feature, bool allowed, BusName sender) throws Error {
+            yield require_host (sender);
+            var uid = yield uid_of (sender);
+            if (!allowed) {
+                if (GLib.Application.id_is_valid (app_id) && feature in FEATURES) {
+                    manager.approvals.turn_off (app_id, uid, feature);
+                    approvals_changed ();
+                }
+                return;
+            }
+            check_feature (app_id, feature);
+            if (manager.approvals.blocked (app_id, uid, feature)) {
+                throw new ServiceError.NOT_ALLOWED ("An administrator or parent turned this off");
+            }
+            if (!(yield authorized (sender, "com.oculusdesktop.appservices.approve-personal"))) {
+                throw new ServiceError.NOT_ALLOWED ("Not authorized");
+            }
+            manager.approvals.allow_feature (app_id, uid, feature);
+            manager.stamp (app_id);
+            approvals_changed ();
+        }
+
+        /* The same for another account, by an administrator or parent */
+        public async void set_feature_for (uint user, string app_id, string feature, bool allowed, BusName sender)
+            throws Error {
+            yield require_host (sender);
+            check_feature (app_id, feature);
+            if (user < 1000) {
+                throw new ServiceError.FAILED ("Not a person's account");
+            }
+            if (!(yield authorized (sender, "com.oculusdesktop.appservices.approve-machine"))) {
+                throw new ServiceError.NOT_ALLOWED ("Not authorized");
+            }
+            manager.approvals.block (app_id, user, feature, !allowed);
+            if (allowed) {
+                manager.approvals.allow_feature (app_id, user, feature);
+                manager.stamp (app_id);
+            }
+            approvals_changed ();
         }
 
         /* The service's name may hold "-", so it is matched against the manifest rather than split blindly */
@@ -293,15 +454,18 @@ namespace AppServices {
 
         /* A person's agent, as their session starts and ends: only ever their own folders */
         public async void mount_all (BusName sender) throws Error {
+            yield require_host (sender);
             yield mounts ("mount", yield uid_of (sender));
         }
 
         public async void unmount_all (BusName sender) throws Error {
+            yield require_host (sender);
             yield mounts ("unmount", yield uid_of (sender));
         }
 
         /* For a host service that only sees what is mounted after it started */
         public async void refresh_mounts (uint uid, BusName sender) throws Error {
+            yield require_host (sender);
             if ((yield uid_of (sender)) != 0) {
                 throw new ServiceError.NOT_ALLOWED ("Only the computer's own services may ask this");
             }
@@ -388,6 +552,7 @@ namespace AppServices {
         /* What the calling person, and the computer, let apps keep: JSON, one object each. An empty `policy` is what
          * installing the app for the computer was approved with. */
         public async string list_grants (BusName sender) throws Error {
+            yield require_host (sender);
             var uid = yield uid_of (sender);
             var builder = new Json.Builder ();
             builder.begin_array ();
@@ -440,6 +605,24 @@ namespace AppServices {
                 add_capabilities (builder, capabilities);
                 builder.end_object ();
             }
+            foreach (unowned var app_id in manager.with_features ()) {
+                foreach (unowned var feature in manager.manifest (app_id).features ()) {
+                    if (!manager.approvals.allows (app_id, uid, feature)) {
+                        continue;
+                    }
+                    builder.begin_object ();
+                    builder.set_member_name ("app").add_string_value (app_id);
+                    builder.set_member_name ("app-name").add_string_value (app_name (app_id));
+                    builder.set_member_name ("policy").add_string_value ("feature:" + feature);
+                    builder.set_member_name ("computer").add_boolean_value (false);
+                    builder.set_member_name ("system").add_boolean_value (true);
+                    builder.set_member_name ("name").add_string_value (feature_title (feature));
+                    builder.set_member_name ("description").add_string_value (feature_detail (feature));
+                    builder.set_member_name ("time").add_int_value (0);
+                    add_capabilities (builder, {});
+                    builder.end_object ();
+                }
+            }
             builder.end_array ();
             return Json.to_string (builder.get_root (), false);
         }
@@ -458,6 +641,7 @@ namespace AppServices {
         /* Takes back one of those, so that it is asked about again. One's own needs no password; the computer's needs
          * an administrator. */
         public async void revoke_grant (string app_id, string policy_name, BusName sender) throws Error {
+            yield require_host (sender);
             var uid = yield uid_of (sender);
             if (!GLib.Application.id_is_valid (app_id)) {
                 throw new ServiceError.FAILED ("No services for %s", app_id);
@@ -474,6 +658,13 @@ namespace AppServices {
                 approvals_changed ();
                 return;
             }
+            if (policy_name.has_prefix ("feature:")) {
+                var feature = policy_name.substring ("feature:".length);
+                if (feature in FEATURES) {
+                    manager.approvals.turn_off (app_id, uid, feature);
+                }
+                return;
+            }
             if (!manager.approvals.revoke (app_id, uid, policy_name)) {
                 return;
             }
@@ -488,6 +679,7 @@ namespace AppServices {
         /* What the calling person would be approving: the facts as JSON, and what is still missing */
         public async void review (string app_id, BusName sender, out string facts_json, out string[] machine,
                                   out string[] personal) throws Error {
+            yield require_host (sender);
             var uid = yield uid_of (sender);
             var manifest = GLib.Application.id_is_valid (app_id) ? manager.offered (app_id) : null;
             if (manifest == null) {
@@ -519,6 +711,7 @@ namespace AppServices {
 
         /* For the family service, to show a parent what an update adds for the child's account */
         public async string review_for (string app_id, uint user, BusName sender) throws Error {
+            yield require_host (sender);
             if ((yield uid_of (sender)) != 0) {
                 throw new ServiceError.NOT_ALLOWED ("Only the family service may ask this");
             }
@@ -532,6 +725,7 @@ namespace AppServices {
         /* Approves what `review` showed, and only that. An app with machine access needs an administrator (or a
          * parent, whose password the same prompt asks for on a supervised account). */
         public async void approve (string app_id, string digest, BusName sender) throws Error {
+            yield require_host (sender);
             var uid = yield uid_of (sender);
             var manifest = GLib.Application.id_is_valid (app_id) ? manager.offered (app_id) : null;
             if (manifest == null || Access.of (manifest).digest () != digest) {
@@ -552,6 +746,12 @@ namespace AppServices {
             if (uid >= 1000) {
                 manager.approvals.approve_user (app_id, uid, access);
             }
+            // Saying yes again turns back on what the person had turned off
+            foreach (unowned var feature in manifest.features ()) {
+                if (uid >= 1000) {
+                    manager.approvals.allow_feature (app_id, uid, feature);
+                }
+            }
             manager.stamp (app_id);
             approvals_changed ();
             manager.reconcile.begin ();
@@ -560,6 +760,7 @@ namespace AppServices {
         /* For the family service, when a parent has answered: the same approval as `approve`, recorded for the
          * child's account. Only for what `digest` stands for. Root could write the records itself. */
         public async void approve_for (string app_id, string digest, uint user, BusName sender) throws Error {
+            yield require_host (sender);
             if ((yield uid_of (sender)) != 0) {
                 throw new ServiceError.NOT_ALLOWED ("Only the family service may ask this");
             }
@@ -573,6 +774,13 @@ namespace AppServices {
             if (user >= 1000) {
                 manager.approvals.approve_user (app_id, user, access);
             }
+            // A parent's yes lifts what a parent had turned off
+            foreach (unowned var feature in manifest.features ()) {
+                if (user >= 1000) {
+                    manager.approvals.block (app_id, user, feature, false);
+                    manager.approvals.allow_feature (app_id, user, feature);
+                }
+            }
             manager.stamp (app_id);
             approvals_changed ();
             manager.reconcile.begin ();
@@ -580,6 +788,7 @@ namespace AppServices {
 
         /* Asked by Flatpak before it deploys a version: may this policy go in? Holding one keeps it for review. */
         public async bool check_deploy (string app_id, string policy, BusName sender) throws Error {
+            yield require_host (sender);
             // Only Flatpak itself: what is held here is what people are then asked to approve
             var uid = yield uid_of (sender);
             var manifest = Manifest.parse (app_id, policy);
@@ -624,7 +833,8 @@ namespace AppServices {
         }
 
         /* JSON: the schedules of an app's system services. When things run is no secret. */
-        public async string list_schedules (string app_id) throws Error {
+        public async string list_schedules (string app_id, BusName sender) throws Error {
+            yield require_host (sender);
             var manifest = GLib.Application.id_is_valid (app_id) ? manager.manifest (app_id) : null;
             if (manifest == null) {
                 throw new ServiceError.FAILED ("No services for %s", app_id);
@@ -690,6 +900,7 @@ namespace AppServices {
         public async void set_schedule (string app_id, string service, string schedule, string[] on_calendar,
                                         string[] cron, string[] after_start, bool enabled, BusName sender)
             throws Error {
+            yield require_host (sender);
             changeable (app_id, service, schedule);
             Schedule.check (on_calendar, cron, after_start);
             yield check_frequency (on_calendar, cron);
@@ -713,13 +924,15 @@ namespace AppServices {
 
         public async void remove_schedule (string app_id, string service, string schedule, BusName sender)
             throws Error {
+            yield require_host (sender);
             changeable (app_id, service, schedule);
             var file = manager.paths.saved_schedules (app_id);
             file.set_boolean (service + "." + schedule, "Removed", true);
             yield save_schedule (app_id, service, file, sender);
         }
 
-        public async void reconcile () throws Error {
+        public async void reconcile (BusName sender) throws Error {
+            yield require_host (sender);
             yield manager.reconcile ();
         }
     }

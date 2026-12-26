@@ -181,6 +181,8 @@ namespace AppServices {
         owned_folders.foreach ((path) => builder.add_string_value (path));
         builder.end_array ();
         builder.set_member_name ("shares-folders").add_boolean_value (shares);
+        builder.set_member_name ("identify-callers").add_boolean_value (manifest.identify_callers);
+        builder.set_member_name ("verify-user").add_boolean_value (manifest.verify_user);
 
         builder.set_member_name ("policies").begin_array ();
         foreach (unowned var p in manifest.policies.data) {
@@ -354,6 +356,11 @@ namespace AppServices {
         }
         if (object.get_boolean_member ("host-mounts") && !any (approved, "action:", ":host-mounts")) {
             lines.set_string_member ("host-mounts", "new");
+        }
+        foreach (unowned var feature in manifest.features ()) {
+            if (!approved.contains ("feature:" + feature)) {
+                lines.set_string_member (feature, "new");
+            }
         }
         foreach (unowned var grant in missing) {
             if (grant.has_prefix ("action:") && grant.contains (":command:")) {

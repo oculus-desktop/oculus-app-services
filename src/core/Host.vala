@@ -7,6 +7,11 @@
 namespace AppServices {
     public class Paths : Object {
         public string flatpak = "/var/lib/flatpak";
+        /* Where processes are described, and the root of the image they are compared with */
+        public string proc = "/proc";
+        public string root = "/";
+        /* Where a handle on a process says which it is */
+        public string fdinfo = "/proc/self/fdinfo";
         public string state = "/var/lib/oculus-services";
         public string store = "/var/home/.oculus-store";
         public string key = "/usr/share/oculus/keys/oculus-services.gpg";

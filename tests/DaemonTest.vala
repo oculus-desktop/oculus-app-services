@@ -290,6 +290,200 @@ void write_program (string name, string body) {
     FileUtils.chmod (path, 0700);
 }
 
+/* ---- The features, asked for over a private bus, with a polkit of our own ---- */
+
+[CCode (cname = "syscall", cheader_filename = "unistd.h,sys/syscall.h")]
+extern long pidfd_call (long number, long pid, long flags);
+[CCode (cname = "SYS_pidfd_open", cheader_filename = "sys/syscall.h")]
+extern const long PIDFD_OPEN;
+
+const string VAULT = "com.example.Vault";
+
+[DBus (name = "org.freedesktop.PolicyKit1.Authority")]
+public class FakePolkit : Object {
+    [DBus (visible = false)]
+    public bool allow = true;
+    [DBus (visible = false)]
+    public string asked = "";
+
+    [DBus (signature = "(bba{ss})")]
+    public Variant check_authorization (
+        [DBus (signature = "(sa{sv})")] Variant subject, string action_id,
+        [DBus (signature = "a{ss}")] Variant details, uint flags, string cancellation_id) throws Error {
+        asked = action_id;
+        return new Variant.tuple ({ new Variant.boolean (allow), new Variant.boolean (false),
+                                    new Variant.parsed ("@a{ss} {}") });
+    }
+}
+
+delegate void Call () throws Error;
+
+/* Runs the loop until the call is answered */
+Variant? call (DBusConnection bus, string method, Variant? parameters, out Error? failure, UnixFDList? fds = null) {
+    var loop = new MainLoop ();
+    Variant? result = null;
+    Error? error = null;
+    // What the host does for an app is asked under a name of its own
+    var name = method == "IdentifyCaller" || method == "VerifyUser" ? "AppFeatures" : "AppServices";
+    bus.call_with_unix_fd_list.begin (bus.unique_name, "/com/oculusdesktop/" + name, "com.oculusdesktop." + name,
+                                      method, parameters, null, DBusCallFlags.NONE, -1, fds, null, (object, res) => {
+        try {
+            UnixFDList passed;
+            result = bus.call_with_unix_fd_list.end (res, out passed);
+        } catch (Error e) {
+            error = e;
+        }
+        loop.quit ();
+    });
+    loop.run ();
+    failure = error;
+    return result;
+}
+
+void put (string path, string text) throws Error {
+    DirUtils.create_with_parents (Path.get_dirname (path), 0755);
+    FileUtils.set_contents (path, text);
+}
+
+/* What the test's process looks like to the daemon: an installed app's, or (null) a program outside a sandbox */
+void look_like (Paths p, string? app_id) throws Error {
+    var info = Path.build_filename (p.proc, ((int) Posix.getpid ()).to_string (), "root", ".flatpak-info");
+    if (app_id == null) {
+        FileUtils.unlink (info);
+    } else {
+        put (info, "[Application]\nname=%s\n[Instance]\napp-path=%s/app/%s/x/files\n".printf (app_id, p.flatpak, app_id));
+    }
+}
+
+void test_features () {
+    var test_bus = new TestDBus (TestDBusFlags.NONE);
+    test_bus.up ();
+    try {
+        var p = paths ();
+        p.proc = Path.build_filename (scratch, "proc");
+        var layout = new Layout ();
+        layout.approvals = Path.build_filename (scratch, "approvals");
+        var manager = new Manager (p, layout);
+        put (Path.build_filename (p.current (VAULT), "share", "oculus-service", "policy.ini"),
+             "[Manifest]\nApp=com.example.Vault\nIdentifyCallers=yes\nVerifyUser=yes\n");
+
+        var bus = new DBusConnection.for_address_sync (
+            test_bus.get_bus_address (),
+            DBusConnectionFlags.AUTHENTICATION_CLIENT | DBusConnectionFlags.MESSAGE_BUS_CONNECTION);
+        var polkit = new FakePolkit ();
+        bus.register_object ("/org/freedesktop/PolicyKit1/Authority", polkit);
+        var named = new MainLoop ();
+        Bus.own_name_on_connection (bus, "org.freedesktop.PolicyKit1", BusNameOwnerFlags.NONE, () => named.quit ());
+        named.run ();
+        var executor = new Executor (bus, manager);
+        bus.register_object ("/com/oculusdesktop/AppServices", executor);
+        bus.register_object ("/com/oculusdesktop/AppFeatures", new Features (executor));
+
+        var uid = (uint) Posix.getuid ();
+        Posix.Stat mine;
+        Posix.stat ("/proc/self", out mine);
+        Error? failure;
+
+        // A sandboxed app that nobody allowed anything is told nothing
+        look_like (p, VAULT);
+        call (bus, "VerifyUser", null, out failure);
+        assert_true (failure.message.contains ("NotAllowed"));
+
+        // The person allows it, as Software does; the switch is theirs from a program of the system
+        look_like (p, null);
+        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "verify-user", true), out failure);
+        assert_no_error (failure);
+        assert_cmpstr (polkit.asked, CompareOperator.EQ, "com.oculusdesktop.appservices.approve-personal");
+        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "identify-callers", true), out failure);
+        assert_no_error (failure);
+
+        look_like (p, VAULT);
+        var reply = call (bus, "VerifyUser", null, out failure);
+        assert_true (reply.get_child_value (0).get_boolean ());
+        assert_cmpstr (polkit.asked, CompareOperator.EQ, "com.oculusdesktop.appservices.verify-user");
+        polkit.allow = false;
+        reply = call (bus, "VerifyUser", null, out failure);
+        assert_false (reply.get_child_value (0).get_boolean ());
+        polkit.allow = true;
+
+        // Which app another process is
+        var other = new Subprocess.newv ({ "sleep", "60" }, SubprocessFlags.NONE);
+        var pid = other.get_identifier ();
+        put (Path.build_filename (p.proc, pid, "root", ".flatpak-info"),
+             "[Application]\nname=org.example.Browser\n[Instance]\napp-path=%s/app/org.example.Browser/x/files\n"
+             .printf (p.flatpak));
+        var handles = new UnixFDList ();
+        var handle = (int) pidfd_call (PIDFD_OPEN, int.parse (pid), 0);
+        handles.append (handle);
+        reply = call (bus, "IdentifyCaller", new Variant ("(h)", 0), out failure, handles);
+        assert_no_error (failure);
+        string app_id, name;
+        reply.get ("(ss)", out app_id, out name);
+        assert_cmpstr (app_id, CompareOperator.EQ, "org.example.Browser");
+
+        // Once it has ended it is nobody
+        other.force_exit ();
+        other.wait ();
+        reply = call (bus, "IdentifyCaller", new Variant ("(h)", 0), out failure, handles);
+        reply.get ("(ss)", out app_id, out name);
+        assert_cmpstr (app_id, CompareOperator.EQ, "");
+        Posix.close (handle);
+
+        // Let through to ask who is calling, an app gets no further than that
+        foreach (var method in new string[] { "ListGrants", "MountAll", "UnmountAll", "Reconcile" }) {
+            call (bus, method, null, out failure);
+            assert_true (failure != null && failure.message.contains ("An app may not ask this"));
+        }
+        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "verify-user", false), out failure);
+        assert_true (failure != null);
+        call (bus, "RevokeGrant", new Variant ("(ss)", VAULT, "feature:verify-user"), out failure);
+        assert_true (failure != null);
+        assert_true (manager.approvals.allows (VAULT, uid, VERIFY_USER));
+
+        // Security & Privacy lists it and takes it back, without a password
+        look_like (p, null);
+        reply = call (bus, "ListGrants", null, out failure);
+        assert_true (reply.get_child_value (0).get_string ().contains ("feature:verify-user"));
+        polkit.asked = "";
+        call (bus, "RevokeGrant", new Variant ("(ss)", VAULT, "feature:verify-user"), out failure);
+        assert_no_error (failure);
+        assert_cmpstr (polkit.asked, CompareOperator.EQ, "");
+        look_like (p, VAULT);
+        call (bus, "VerifyUser", null, out failure);
+        assert_true (failure.message.contains ("NotAllowed"));
+
+        // A parent turns one off, and the person cannot turn it back on
+        look_like (p, null);
+        call (bus, "SetFeatureFor", new Variant ("(ussb)", uid, VAULT, "identify-callers", false), out failure);
+        assert_no_error (failure);
+        assert_cmpstr (polkit.asked, CompareOperator.EQ, "com.oculusdesktop.appservices.approve-machine");
+        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "identify-callers", true), out failure);
+        assert_true (failure.message.contains ("parent"));
+        reply = call (bus, "ListFeatures", new Variant ("(u)", uid), out failure);
+        var rows = Json.from_string (reply.get_child_value (0).get_string ()).get_array ();
+        assert_cmpuint (rows.get_length (), CompareOperator.EQ, 2);
+        assert_true (rows.get_object_element (0).get_boolean_member ("blocked"));
+        call (bus, "SetFeatureFor", new Variant ("(ussb)", uid, VAULT, "identify-callers", true), out failure);
+        assert_no_error (failure);
+        assert_true (manager.approvals.allows (VAULT, uid, IDENTIFY_CALLERS));
+
+        // Refused at the password prompt, nothing changes
+        polkit.allow = false;
+        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "verify-user", true), out failure);
+        assert_true (failure.message.contains ("Not authorized"));
+        call (bus, "SetFeatureFor", new Variant ("(ussb)", uid, VAULT, "identify-callers", false), out failure);
+        assert_true (failure.message.contains ("Not authorized"));
+        assert_true (manager.approvals.allows (VAULT, uid, IDENTIFY_CALLERS));
+        call (bus, "SetFeature", new Variant ("(ssb)", "org.example.Browser", "verify-user", true), out failure);
+        assert_true (failure.message.contains ("does not ask"));
+
+        bus.close_sync ();
+    } catch (Error e) {
+        Test.fail_printf ("%s", e.message);
+    }
+    test_bus.down ();
+}
+
 int main (string[] args) {
     Test.init (ref args);
     original_path = Environment.get_variable ("PATH");
@@ -301,6 +495,7 @@ int main (string[] args) {
     add_case ("runner", "command", test_command_line);
     add_case ("runner", "extra-data", test_extra_data_stays_in_the_app);
     add_case ("runner", "boot-queue", test_boot_queue);
+    add_case ("features", "over-the-bus", test_features);
     Test.add_func ("/recovery/damaged-download", test_damaged_download);
     return Test.run ();
 }

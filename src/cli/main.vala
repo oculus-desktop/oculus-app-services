@@ -42,6 +42,11 @@ string[] strings (Json.Object object, string member) {
 }
 
 void describe (Json.Object facts) {
+    foreach (unowned var feature in AppServices.FEATURES) {
+        if (facts.get_boolean_member (feature)) {
+            print ("  - %s: %s\n", AppServices.feature_title (feature), AppServices.feature_detail (feature));
+        }
+    }
     if (facts.get_boolean_member ("root-helper")) {
         print ("  ! Runs its own program with more access than an app has\n");
     }

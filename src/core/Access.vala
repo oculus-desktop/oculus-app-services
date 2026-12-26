@@ -25,6 +25,10 @@ namespace AppServices {
                 }
             }
 
+            foreach (unowned var feature in manifest.features ()) {
+                access.personal.add ("feature:" + feature);
+            }
+
             foreach (unowned var s in manifest.services.data) {
                 unowned var set = s.system ? access.machine : access.personal;
                 var id = "service:" + s.name;

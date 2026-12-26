@@ -13,7 +13,8 @@ endforeach
 configure_file(input: 'oculus-app-services-agent.service.in', output: 'oculus-app-services-agent.service',
                configuration: conf, install_dir: userunitdir)
 install_data('com.oculusdesktop.AppSchedules.service', install_dir: datadir / 'dbus-1' / 'services')
-install_data('com.oculusdesktop.AppServices.service', install_dir: datadir / 'dbus-1' / 'system-services')
+install_data('com.oculusdesktop.AppServices.service', 'com.oculusdesktop.AppFeatures.service',
+             install_dir: datadir / 'dbus-1' / 'system-services')
 install_data('com.oculusdesktop.AppServices.conf', 'oculus-app-services-directories.conf',
              install_dir: datadir / 'dbus-1' / 'system.d')
 install_data('oculus-app-services-session.conf', install_dir: datadir / 'dbus-1' / 'session.d')

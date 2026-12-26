@@ -182,6 +182,24 @@ namespace AppServices {
             FileUtils.set_contents (marker, commit);
         }
 
+        /* The running apps that declare a feature */
+        public string[] with_features () {
+            string[] result = {};
+            try {
+                var dir = Dir.open (paths.apps ());
+                string? id;
+                while ((id = dir.read_name ()) != null) {
+                    var found = manifest (id);
+                    if (found != null && found.features ().length > 0) {
+                        result += id;
+                    }
+                }
+            } catch (FileError e) {
+                debug ("%s", e.message);
+            }
+            return result;
+        }
+
         /* Brings the marks of who may run the installed version up to date */
         public void stamp (string app_id) throws Error {
             var running = manifest (app_id);
