@@ -452,27 +452,37 @@ void test_features () {
         call (bus, "VerifyUser", null, out failure);
         assert_true (failure.message.contains ("NotAllowed"));
 
-        // A parent turns one off, and the person cannot turn it back on
+        // A parent turns one off for an account. Only a person's: the test may itself run as root, as CI does.
         look_like (p, null);
-        call (bus, "SetFeatureFor", new Variant ("(ussb)", uid, VAULT, "identify-callers", false), out failure);
+        var child = uid >= 1000 ? uid + 1 : 1000;
+        call (bus, "SetFeatureFor", new Variant ("(ussb)", child, VAULT, "identify-callers", false), out failure);
         assert_no_error (failure);
         assert_cmpstr (polkit.asked, CompareOperator.EQ, "com.oculusdesktop.appservices.approve-machine");
-        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "identify-callers", true), out failure);
-        assert_true (failure.message.contains ("parent"));
-        reply = call (bus, "ListFeatures", new Variant ("(u)", uid), out failure);
+        assert_true (manager.approvals.blocked (VAULT, child, IDENTIFY_CALLERS));
+        reply = call (bus, "ListFeatures", new Variant ("(u)", child), out failure);
         var rows = Json.from_string (reply.get_child_value (0).get_string ()).get_array ();
         assert_cmpuint (rows.get_length (), CompareOperator.EQ, 2);
         assert_true (rows.get_object_element (0).get_boolean_member ("blocked"));
-        call (bus, "SetFeatureFor", new Variant ("(ussb)", uid, VAULT, "identify-callers", true), out failure);
+        call (bus, "SetFeatureFor", new Variant ("(ussb)", child, VAULT, "identify-callers", true), out failure);
         assert_no_error (failure);
-        assert_true (manager.approvals.allows (VAULT, uid, IDENTIFY_CALLERS));
+        assert_true (manager.approvals.allows (VAULT, child, IDENTIFY_CALLERS));
+        call (bus, "SetFeatureFor", new Variant ("(ussb)", 0, VAULT, "identify-callers", true), out failure);
+        assert_true (failure.message.contains ("Not a person"));
+
+        // What a parent turned off, the person cannot turn back on
+        manager.approvals.block (VAULT, uid, IDENTIFY_CALLERS, true);
+        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "identify-callers", true), out failure);
+        assert_true (failure.message.contains ("parent"));
+        manager.approvals.block (VAULT, uid, IDENTIFY_CALLERS, false);
+        manager.approvals.allow_feature (VAULT, uid, IDENTIFY_CALLERS);
 
         // Refused at the password prompt, nothing changes
         polkit.allow = false;
         call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "verify-user", true), out failure);
         assert_true (failure.message.contains ("Not authorized"));
-        call (bus, "SetFeatureFor", new Variant ("(ussb)", uid, VAULT, "identify-callers", false), out failure);
+        call (bus, "SetFeatureFor", new Variant ("(ussb)", child, VAULT, "identify-callers", false), out failure);
         assert_true (failure.message.contains ("Not authorized"));
+        assert_false (manager.approvals.blocked (VAULT, child, IDENTIFY_CALLERS));
         assert_true (manager.approvals.allows (VAULT, uid, IDENTIFY_CALLERS));
         call (bus, "SetFeature", new Variant ("(ssb)", "org.example.Browser", "verify-user", true), out failure);
         assert_true (failure.message.contains ("does not ask"));
