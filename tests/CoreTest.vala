@@ -44,6 +44,40 @@ string changed (string from, string to) {
     return text.replace (from, to);
 }
 
+// The fixture of the cases that write files: a folder of its own, removed afterwards
+string scratch;
+
+void remove_tree (string path) {
+    if (FileUtils.test (path, FileTest.IS_DIR) && !FileUtils.test (path, FileTest.IS_SYMLINK)) {
+        try {
+            var dir = Dir.open (path);
+            unowned string? name;
+            while ((name = dir.read_name ()) != null) {
+                remove_tree (Path.build_filename (path, name));
+            }
+        } catch (FileError e) {
+            error ("%s", e.message);
+        }
+    }
+    FileUtils.remove (path);
+}
+
+void scratch_up () {
+    try {
+        scratch = DirUtils.make_tmp ("oas-core-XXXXXX");
+    } catch (FileError e) {
+        error ("%s", e.message);
+    }
+}
+
+void scratch_down () {
+    remove_tree (scratch);
+}
+
+void add_scratch_case (string name, owned TestFixtureFunc test) {
+    TestSuite.get_root ().add (new TestCase (name, scratch_up, (owned) test, scratch_down));
+}
+
 void test_parse () {
     var manifest = parse (example ());
     assert_cmpint (manifest.services.length, CompareOperator.EQ, 2);
@@ -342,7 +376,7 @@ void test_platform () {
 /* A release lists what it has, and an app's installed files are held against the list of the one to come */
 void test_upgrade () {
     try {
-        var root = DirUtils.make_tmp ("oas-release-XXXXXX");
+        unowned var root = scratch;
         foreach (unowned var directory in new string[] { "usr/lib64", "usr/bin", "usr/sbin",
                                                          "usr/share/oculus-app-services/devices.d" }) {
             assert_cmpint (DirUtils.create_with_parents (Path.build_filename (root, directory), 0755), CompareOperator.EQ, 0);
@@ -458,7 +492,7 @@ void test_has_bus () {
     assert_null (NamedBus.load (buses, "none", APP));
 
     try {
-        var root = DirUtils.make_tmp ("oas-bus-XXXXXX");
+        unowned var root = scratch;
         var directory = Path.build_filename (root, "usr/share/oculus-app-services/devices.d");
         assert_cmpint (DirUtils.create_with_parents (directory, 0755), CompareOperator.EQ, 0);
         foreach (unowned var name in new string[] { "uinput.ini", "smbus.ini" }) {
@@ -612,7 +646,7 @@ void test_host_access () {
     });
     assert_cmpint (Access.beyond (open_.personal, before.personal).length, CompareOperator.EQ, 0);
     try {
-        var approvals = new Approvals (DirUtils.make_tmp ("approvals-XXXXXX"));
+        var approvals = new Approvals (scratch);
         approvals.approve_user (APP, 1000, open_);
         approvals.narrow (APP, limited);
         assert_cmpint (approvals.missing_personal (APP, 1000, limited).length, CompareOperator.EQ, 0);
@@ -724,7 +758,7 @@ void test_grants () {
     }
 
     try {
-        var approvals = new Approvals (DirUtils.make_tmp ("grants-XXXXXX"));
+        var approvals = new Approvals (scratch);
         var uses = Access.of_policy (manifest, snapshots);
         assert_cmpint (uses.length, CompareOperator.GT, 0);
         assert_false (approvals.granted (APP, 1000, "snapshots", uses));
@@ -751,7 +785,7 @@ void test_accounts () {
     assert_true (keep.contains ("oas-act-1"));
     assert_true (keep.contains ("oas-dev-2"));
     try {
-        var file = DirUtils.make_tmp ("accounts-XXXXXX") + "/passwd";
+        var file = scratch + "/passwd";
         FileUtils.set_contents (file, "root:x:0:0\noas-act-1:x:900:900\noas-old-3:x:901:901\n");
         var gone = Accounts.orphaned (file, keep);
         assert_cmpuint (gone.length, CompareOperator.EQ, 1);
@@ -876,7 +910,7 @@ void test_escalations () {
     }
     // What the image doesn't offer
     try {
-        var root = DirUtils.make_tmp ("oas-offer-XXXXXX");
+        unowned var root = scratch;
         var paths = new Paths ();
         paths.commands_offered = root;
         paths.writable_offered = root;
@@ -899,7 +933,7 @@ void test_escalations () {
 /* A person's units start only while their approval covers the version that runs */
 void test_active () {
     try {
-        var approvals = new Approvals (DirUtils.make_tmp ("oas-active-XXXXXX"));
+        var approvals = new Approvals (scratch);
         var narrow = Access.of (parse (example ()));
         var wide = Access.of (parse (changed ("Exec=libexec/example-manager\n",
                                               "Exec=libexec/example-manager\nHome=read-write\n")));
@@ -1008,7 +1042,7 @@ void test_units () {
 
 void test_approvals () {
     try {
-        var approvals = new Approvals (DirUtils.make_tmp ("approvals-XXXXXX"));
+        var approvals = new Approvals (scratch);
         var access = Access.of (parse (example ()));
         assert_cmpint (approvals.missing_machine (APP, access).length, CompareOperator.GT, 0);
         approvals.approve_machine (APP, access);
@@ -1123,26 +1157,26 @@ int main (string[] args) {
     Test.add_func ("/translations", test_translations);
     Test.add_func ("/host-steps", test_host_steps);
     Test.add_func ("/platform", test_platform);
-    Test.add_func ("/upgrade", test_upgrade);
+    add_scratch_case ("upgrade", test_upgrade);
     Test.add_func ("/devices", test_devices);
     Test.add_func ("/app-bus", test_app_bus);
-    Test.add_func ("/has-bus", test_has_bus);
-    Test.add_func ("/host-access", test_host_access);
+    add_scratch_case ("has-bus", test_has_bus);
+    add_scratch_case ("host-access", test_host_access);
     Test.add_func ("/every-key-told", test_every_key_told);
-    Test.add_func ("/accounts", test_accounts);
+    add_scratch_case ("accounts", test_accounts);
     Test.add_func ("/identity", test_identity);
     Test.add_func ("/is-app", test_is_app);
     Test.add_func ("/shareable", test_shareable);
     Test.add_func ("/every-grant-is-shown", test_every_grant_is_shown);
-    Test.add_func ("/grants", test_grants);
+    add_scratch_case ("grants", test_grants);
     Test.add_func ("/confinement", test_confinement);
-    Test.add_func ("/escalations", test_escalations);
-    Test.add_func ("/active", test_active);
+    add_scratch_case ("escalations", test_escalations);
+    add_scratch_case ("active", test_active);
     Test.add_func ("/cron", test_cron);
     Test.add_func ("/parameters", test_parameters);
     Test.add_func ("/units", test_units);
     Test.add_func ("/system-schedules", test_system_schedules);
-    Test.add_func ("/approvals", test_approvals);
+    add_scratch_case ("approvals", test_approvals);
     Test.add_func ("/extra-data-size", test_extra_data_size);
     Test.add_func ("/system-grants", test_system_grants);
     return Test.run ();

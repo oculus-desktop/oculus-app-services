@@ -83,6 +83,49 @@ string logged () {
     return text;
 }
 
+// The fixture: a folder of its own with stand-ins for systemctl and app-mount, first on PATH
+string original_path;
+
+void remove_tree (string path) {
+    if (FileUtils.test (path, FileTest.IS_DIR) && !FileUtils.test (path, FileTest.IS_SYMLINK)) {
+        try {
+            var dir = Dir.open (path);
+            unowned string? name;
+            while ((name = dir.read_name ()) != null) {
+                remove_tree (Path.build_filename (path, name));
+            }
+        } catch (FileError e) {
+            error ("%s", e.message);
+        }
+    }
+    FileUtils.remove (path);
+}
+
+void scratch_up () {
+    try {
+        scratch = DirUtils.make_tmp ("daemon-test-XXXXXX");
+    } catch (FileError e) {
+        error ("%s", e.message);
+    }
+    log = Path.build_filename (scratch, "calls");
+    DirUtils.create (Path.build_filename (scratch, "bin"), 0700);
+    DirUtils.create (Path.build_filename (scratch, "units.d"), 0700);
+    write_program ("systemctl", "[ \"$1\" != \"$FAKE_FAIL\" ]");
+    write_program ("app-mount", "[ \"$1\" = list ] && echo listed; true");
+    Environment.set_variable ("PATH", Path.build_filename (scratch, "bin") + ":" + original_path, true);
+}
+
+void scratch_down () {
+    Environment.set_variable ("PATH", original_path, true);
+    remove_tree (scratch);
+}
+
+void add_case (string suite_name, string name, owned TestFixtureFunc test) {
+    var suite = new TestSuite (suite_name);
+    suite.add (new TestCase (name, scratch_up, (owned) test, scratch_down));
+    TestSuite.get_root ().add_suite ((owned) suite);
+}
+
 void test_units () {
     var m = manifest ("Stops=x.service;\nStarts=x.service;\n");
     int status;
@@ -249,25 +292,15 @@ void write_program (string name, string body) {
 
 int main (string[] args) {
     Test.init (ref args);
-    try {
-        scratch = DirUtils.make_tmp ("daemon-test-XXXXXX");
-    } catch (FileError e) {
-        error ("%s", e.message);
-    }
-    log = Path.build_filename (scratch, "calls");
-    DirUtils.create (Path.build_filename (scratch, "bin"), 0700);
-    DirUtils.create (Path.build_filename (scratch, "units.d"), 0700);
-    write_program ("systemctl", "[ \"$1\" != \"$FAKE_FAIL\" ]");
-    write_program ("app-mount", "[ \"$1\" = list ] && echo listed; true");
-    Environment.set_variable ("PATH", Path.build_filename (scratch, "bin") + ":" + Environment.get_variable ("PATH"), true);
+    original_path = Environment.get_variable ("PATH");
 
-    Test.add_func ("/steps/units", test_units);
-    Test.add_func ("/devices/nodes", test_device_nodes);
-    Test.add_func ("/steps/extension-not-listed", test_extension_not_listed);
-    Test.add_func ("/steps/mount", test_mount);
-    Test.add_func ("/runner/command", test_command_line);
-    Test.add_func ("/runner/extra-data", test_extra_data_stays_in_the_app);
-    Test.add_func ("/runner/boot-queue", test_boot_queue);
+    add_case ("steps", "units", test_units);
+    add_case ("devices", "nodes", test_device_nodes);
+    add_case ("steps", "extension-not-listed", test_extension_not_listed);
+    add_case ("steps", "mount", test_mount);
+    add_case ("runner", "command", test_command_line);
+    add_case ("runner", "extra-data", test_extra_data_stays_in_the_app);
+    add_case ("runner", "boot-queue", test_boot_queue);
     Test.add_func ("/recovery/damaged-download", test_damaged_download);
     return Test.run ();
 }
