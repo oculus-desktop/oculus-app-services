@@ -660,6 +660,24 @@ void test_features () {
         Posix.stat ("/proc/self", out mine);
         Error? failure;
 
+        // Allowed, and started the moment Flatpak put it in place: answered once it is set up
+        put (Path.build_filename (p.flatpak, "app", VAULT, "current", "active", "files", "share", "oculus-service",
+                                  "policy.ini"), "[Manifest]\n");
+        var set_up = Path.build_filename (p.current (VAULT), "share", "oculus-service", "policy.ini");
+        string policy;
+        FileUtils.get_contents (set_up, out policy);
+        FileUtils.unlink (set_up);
+        manager.approvals.allow_feature (VAULT, uid, VERIFY_USER);
+        look_like (p, VAULT);
+        Timeout.add (300, () => {
+            put (set_up, policy);
+            return Source.REMOVE;
+        });
+        var early = call (bus, "VerifyUser", null, out failure);
+        assert_no_error (failure);
+        assert_true (early.get_child_value (0).get_boolean ());
+        manager.approvals.turn_off (VAULT, uid, VERIFY_USER);
+
         // A sandboxed app that nobody allowed anything is told nothing
         look_like (p, VAULT);
         call (bus, "VerifyUser", null, out failure);

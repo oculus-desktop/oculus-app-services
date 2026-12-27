@@ -92,9 +92,9 @@ namespace AppServices {
         private async string asker (string sender, string feature, out uint uid) throws Error {
             uid = yield uid_of (sender);
             var app_id = Callers.installed_app (manager.paths, yield pid_of (sender));
-            var manifest = app_id != null ? manager.manifest (app_id) : null;
-            if (manifest == null || !(feature in manifest.features ())
-                || !manager.approvals.allows (app_id, uid, feature)) {
+            var allowed = app_id != null && manager.approvals.allows (app_id, uid, feature);
+            var manifest = allowed ? yield manager.settled_manifest (app_id) : null;
+            if (manifest == null || !(feature in manifest.features ())) {
                 throw new ServiceError.NOT_ALLOWED ("Not allowed to %s", feature_title (feature).down ());
             }
             return app_id;

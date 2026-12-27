@@ -141,6 +141,21 @@ namespace AppServices {
             return read_manifest (app_id, installed_policy (app_id));
         }
 
+        /* As `manifest`, waiting for a version Flatpak just installed to be set up: an app started in that moment would
+         * otherwise be told it may do nothing it was allowed. Null if that does not happen in `seconds`. */
+        public async Manifest? settled_manifest (string app_id, uint seconds = 30) {
+            var declared = Path.build_filename (paths.flatpak, "app", app_id, "current", "active", "files", "share",
+                                                "oculus-service", "policy.ini");
+            var found = manifest (app_id);
+            for (uint tries = seconds * 10; found == null && tries > 0 && FileUtils.test (declared, FileTest.EXISTS);
+                 tries--) {
+                Timeout.add (100, settled_manifest.callback);
+                yield;
+                found = manifest (app_id);
+            }
+            return found;
+        }
+
         /* What a person is asked to approve: a version held back, else the one that is installed */
         public Manifest? offered (string app_id) {
             return read_manifest (app_id, paths.pending (app_id)) ?? manifest (app_id);
