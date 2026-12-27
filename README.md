@@ -81,6 +81,8 @@ TPM and readable by root alone. The app passes a pidfd of its own process and th
   `oculus-desktop/oculus-keyring` leaves `/run/oculus-vault/<uid>`, naming the logind session, and it counts only
   while that session lives), so there is no prompt, however often the app
   starts.
+- A saved key that can no longer be opened (TPM cleared, disk moved) gives `locked`, and after the person confirms
+  a new one; the old file is kept as `<app>.cred.unreadable-<time>`.
 - Otherwise, or when the process is not the installed app untouched (another command, code from a file the person can
   write, a library or plugin search path outside `/app` and `/usr`, something tracing it, or memory open to other
   programs), the person gives their password or PIN first. That opens the session, as signing in with it would.

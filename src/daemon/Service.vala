@@ -186,7 +186,24 @@ namespace AppServices {
                     // that has drawn its window has code of its own making mapped, so it can't be asked to be one.
                     Vault.unlock (paths, uid);
                 }
-                var key = yield Vault.key (paths, app_id, uid);
+                Bytes key;
+                try {
+                    key = yield Vault.key (paths, app_id, uid);
+                } catch (IOError.INVALID_DATA e) {
+                    // Without this the app stays locked for good, with no way to restore from a backup
+                    if (!may_prompt) {
+                        return "locked";
+                    }
+                    var details = new HashTable<string, string> (str_hash, str_equal);
+                    details["polkit.message"] = ("The saved data of %s can no longer be unlocked on this computer. "
+                        + "Confirm it's you to start over with a new key.").printf (app_name (app_id))
+                        .replace ("$(", "$ (");
+                    if (!(yield authorized (sender, "com.oculusdesktop.appservices.unlock-vault", details))) {
+                        return "denied";
+                    }
+                    Vault.set_aside (paths, app_id, uid);
+                    key = yield Vault.key (paths, app_id, uid);
+                }
                 if (silent && !Vault.is_untouched (paths, pid, info)) {
                     throw new ServiceError.NOT_ALLOWED ("The process changed");
                 }

@@ -542,6 +542,40 @@ void test_vault () {
         call (bus, "GetVaultKey", new Variant ("(htb)", 0, (uint64) 0x1ff0, true), out failure, handles);
         assert_true (failure != null);
 
+        // A saved key that can't be opened any more is replaced only once the person confirms, and is kept
+        var cred = Path.build_filename (p.state, "vault", me, "com.example.Vault.cred");
+        FileUtils.set_contents (cred, "not a key");
+        vault_process (p, pid, "");
+        polkit.allow = true;
+        call (bus, "GetVaultKey", ask, out failure, handles);
+        polkit.allow = false;
+        vault_process (p, pid, "");
+        quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+        var good = written (p, pid);
+        FileUtils.set_contents (cred, "not a key");
+        vault_process (p, pid, "");
+        quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "locked");
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "denied");
+        string left;
+        FileUtils.get_contents (cred, out left);
+        assert_cmpstr (left, CompareOperator.EQ, "not a key");
+        polkit.allow = true;
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+        assert_cmpint (Memory.cmp (written (p, pid), good, 32), CompareOperator.NE, 0);
+        var kept = 0;
+        var folder = Dir.open (Path.get_dirname (cred));
+        string? name;
+        while ((name = folder.read_name ()) != null) {
+            if (name.has_prefix ("com.example.Vault.cred.unreadable-")) {
+                kept++;
+            }
+        }
+        assert_cmpint (kept, CompareOperator.GE, 1);
+
         p.tpm_check = { "false" };
         reply = call (bus, "GetVaultKey", ask, out failure, handles);
         assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "unavailable");

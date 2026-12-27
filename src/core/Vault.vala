@@ -248,10 +248,25 @@ namespace AppServices {
             }
         }
 
-        /* The app's key for this person, made on first use */
+        private string key_file (Paths paths, string app_id, uint uid) {
+            return Path.build_filename (paths.state, "vault", uid.to_string (), app_id + ".cred");
+        }
+
+        /* Keeps a key that can't be opened out of the way, for a new one to be made. Kept, since the fault may be
+         * one that passes. */
+        public void set_aside (Paths paths, string app_id, uint uid) throws Error {
+            var file = key_file (paths, app_id, uid);
+            var aside = "%s.unreadable-%lld".printf (file, get_real_time ());
+            if (FileUtils.rename (file, aside) != 0) {
+                throw new IOError.FAILED ("Could not set %s aside", file);
+            }
+        }
+
+        /* The app's key for this person, made on first use. IOError.INVALID_DATA when the saved one can't be opened:
+         * the TPM was cleared, or the disk is now in another computer. */
         public async Bytes key (Paths paths, string app_id, uint uid) throws Error {
-            var folder = Path.build_filename (paths.state, "vault", uid.to_string ());
-            var file = Path.build_filename (folder, app_id + ".cred");
+            var file = key_file (paths, app_id, uid);
+            var folder = Path.get_dirname (file);
             var name = "--name=vault-%u-%s".printf (uid, app_id);
             if (!FileUtils.test (file, FileTest.EXISTS)) {
                 var random = new uint8[KEY_LENGTH];
@@ -285,9 +300,14 @@ namespace AppServices {
             argv += name;
             argv += file;
             argv += "-";
-            var key = yield run (argv, null);
-            if (key.get_size () != KEY_LENGTH) {
-                throw new IOError.FAILED ("The key is damaged");
+            Bytes? key = null;
+            try {
+                key = yield run (argv, null);
+            } catch (IOError.FAILED e) {
+                debug ("%s", e.message);
+            }
+            if (key == null || key.get_size () != KEY_LENGTH) {
+                throw new IOError.INVALID_DATA ("The saved key can't be opened");
             }
             return key;
         }
