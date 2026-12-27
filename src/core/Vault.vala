@@ -85,7 +85,15 @@ namespace AppServices {
                 if (fields.length < 5 || !fields[1].contains ("x") || fields[4] == "0") {
                     continue;
                 }
-                var mapped = Path.build_filename (process_file (paths, pid, "map_files"), fields[0]);
+                // map_files names the range without the zeros that maps pads it with
+                var ends = fields[0].split ("-");
+                uint64 start = 0, end = 0;
+                if (ends.length != 2 || !uint64.try_parse (ends[0], out start, null, 16)
+                    || !uint64.try_parse (ends[1], out end, null, 16)) {
+                    return false;
+                }
+                var range = ("%" + uint64.FORMAT_MODIFIER + "x-%" + uint64.FORMAT_MODIFIER + "x").printf (start, end);
+                var mapped = Path.build_filename (process_file (paths, pid, "map_files"), range);
                 if (!owned_by (mapped, paths.trusted_uid)) {
                     return false;
                 }

@@ -371,7 +371,7 @@ void vault_process (Paths p, uint pid, string bad) throws Error {
     assert_cmpint (FileUtils.symlink (bad == "command" ? other : program,
                                       Path.build_filename (folder, "exe")), CompareOperator.EQ, 0);
     put (Path.build_filename (folder, "maps"),
-         "1000-2000 rw-p 00000000 00:00 0 [heap]\n3000-4000 r-xp 00000000 08:01 7 /app/bin/vault\n"
+         "1000-2000 rw-p 00000000 00:00 0 [heap]\n00003000-00004000 r-xp 00000000 08:01 7 /app/bin/vault\n"
          + (bad == "preload" ? "5000-6000 r-xp 00000000 08:01 8 /var/home/sam/evil.so\n" : ""));
     DirUtils.create_with_parents (Path.build_filename (folder, "map_files"), 0755);
     put (Path.build_filename (folder, "map_files", "3000-4000"), "");
