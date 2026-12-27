@@ -93,17 +93,28 @@ namespace AppServices {
             return true;
         }
 
-        private bool traced (Paths paths, uint pid) {
+        private string? status_of (Paths paths, uint pid, string field) {
             var status = read (process_file (paths, pid, "status"));
-            if (status == null) {
-                return true;
-            }
-            foreach (unowned var line in status.split ("\n")) {
-                if (line.has_prefix ("TracerPid:")) {
-                    return line.substring (10).strip () != "0";
+            foreach (unowned var line in (status ?? "").split ("\n")) {
+                if (line.has_prefix (field + ":")) {
+                    return line.substring (field.length + 1).strip ();
                 }
             }
-            return true;
+            return null;
+        }
+
+        /* The account a process runs as. Its folder's owner can't say: that is root's once it is closed. */
+        public uint runs_as (Paths paths, uint pid) {
+            var ids = status_of (paths, pid, "Uid");
+            uint64 uid = 0;
+            if (ids == null || !uint64.try_parse (ids.split ("\t")[0], out uid)) {
+                return uint.MAX;
+            }
+            return (uint) uid;
+        }
+
+        private bool traced (Paths paths, uint pid) {
+            return status_of (paths, pid, "TracerPid") != "0";
         }
 
         /* Whether the process is the installed app and nothing else: its own program, only system code, nobody

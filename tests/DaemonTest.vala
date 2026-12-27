@@ -377,7 +377,9 @@ void vault_process (Paths p, uint pid, string bad) throws Error {
     put (Path.build_filename (folder, "map_files", "3000-4000"), "");
     // A mapping of a file that is not there stands for one the system did not write
     FileUtils.unlink (Path.build_filename (folder, "map_files", "5000-6000"));
-    put (Path.build_filename (folder, "status"), "Name:\tvault\nTracerPid:\t%s\n".printf (bad == "traced" ? "9" : "0"));
+    var uid = (uint) Posix.getuid () + (bad == "account" ? 1 : 0);
+    put (Path.build_filename (folder, "status"), "Name:\tvault\nTracerPid:\t%s\nUid:\t%u\t%u\t%u\t%u\n"
+         .printf (bad == "traced" ? "9" : "0", uid, uid, uid, uid));
     put (Path.build_filename (folder, "environ"), "");
     var zeros = new uint8[8192];
     FileUtils.set_data (Path.build_filename (folder, "mem"), zeros);
@@ -466,6 +468,11 @@ void test_vault () {
             assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "denied");
             assert_cmpstr (polkit.asked, CompareOperator.EQ, "com.oculusdesktop.appservices.unlock-vault");
         }
+
+        // Another account's process is never given this one's key
+        vault_process (p, pid, "account");
+        call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_true (failure != null);
 
         // Only private memory without a file behind it is written
         vault_process (p, pid, "");

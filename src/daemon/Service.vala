@@ -156,19 +156,14 @@ namespace AppServices {
                 throw new ServiceError.FAILED ("Could not reach the process");
             }
             try {
-                Posix.Stat owner;
                 var info = new KeyFile ();
-                if (Posix.stat (Path.build_filename (paths.proc, pid.to_string ()), out owner) != 0
+                if (Vault.runs_as (paths, pid) != uid
                     || Callers.installed_app (paths, pid) != app_id
                     || Callers.pid_of_handle (paths, process.fd) != pid) {
                     throw new ServiceError.NOT_ALLOWED ("Only the app itself gets its key");
                 }
                 info.load_from_file (Path.build_filename (paths.proc, pid.to_string (), "root", ".flatpak-info"),
                                      KeyFileFlags.NONE);
-                // A process closed to other programs is root's to look at, so its folder says nothing of whose it is
-                if (owner.st_uid != uid && owner.st_uid != paths.private_uid) {
-                    throw new ServiceError.NOT_ALLOWED ("Only the app itself gets its key");
-                }
                 if (!(yield Vault.has_tpm (paths))) {
                     return "unavailable";
                 }
