@@ -33,6 +33,12 @@ namespace AppServices {
         public async bool verify_user (BusName sender) throws Error {
             return yield executor.verify_user (sender);
         }
+
+        /* For an app allowed to keep its data locked: writes its 32-byte key at `address` of the memory of the
+         * process `process` (a pidfd), which is the caller's own. "ok", "unavailable" (no TPM) or "denied". */
+        public async string get_vault_key (UnixInputStream process, uint64 address, BusName sender) throws Error {
+            return yield executor.get_vault_key (process, address, sender);
+        }
     }
 
     [DBus (name = "com.oculusdesktop.AppServices")]
@@ -133,6 +139,61 @@ namespace AppServices {
             details["polkit.message"] = "Confirm it's you to let %s continue".printf (app_name (app_id))
                 .replace ("$(", "$ (");
             return yield authorized (sender, "com.oculusdesktop.appservices.verify-user", details);
+        }
+
+        [DBus (visible = false)]
+        public async string get_vault_key (UnixInputStream process, uint64 address, BusName sender) throws Error {
+            uint uid;
+            var app_id = yield asker (sender, KEEP_SECRETS, out uid);
+            var paths = manager.paths;
+            var pid = Callers.pid_of_handle (paths, process.fd);
+            if (pid == 0) {
+                throw new ServiceError.NOT_ALLOWED ("No such process");
+            }
+            // Opened before the process is looked at: it stays that program's memory, whatever is run in its place
+            var memory = Posix.open (Path.build_filename (paths.proc, pid.to_string (), "mem"), Posix.O_WRONLY);
+            if (memory < 0) {
+                throw new ServiceError.FAILED ("Could not reach the process");
+            }
+            try {
+                Posix.Stat owner;
+                var info = new KeyFile ();
+                if (Posix.stat (Path.build_filename (paths.proc, pid.to_string ()), out owner) != 0
+                    || Callers.installed_app (paths, pid) != app_id
+                    || Callers.pid_of_handle (paths, process.fd) != pid) {
+                    throw new ServiceError.NOT_ALLOWED ("Only the app itself gets its key");
+                }
+                info.load_from_file (Path.build_filename (paths.proc, pid.to_string (), "root", ".flatpak-info"),
+                                     KeyFileFlags.NONE);
+                // A process closed to other programs is root's to look at, so its folder says nothing of whose it is
+                if (owner.st_uid != uid && owner.st_uid != paths.private_uid) {
+                    throw new ServiceError.NOT_ALLOWED ("Only the app itself gets its key");
+                }
+                if (!(yield Vault.has_tpm (paths))) {
+                    return "unavailable";
+                }
+                var untouched = Vault.is_untouched (paths, pid, info);
+                if (!untouched || !Vault.unlocked (paths, uid)) {
+                    var details = new HashTable<string, string> (str_hash, str_equal);
+                    details["polkit.message"] = "Confirm it's you to open the saved data of %s".printf (app_name (app_id))
+                        .replace ("$(", "$ (");
+                    if (!(yield authorized (sender, "com.oculusdesktop.appservices.unlock-vault", details))) {
+                        return "denied";
+                    }
+                    // Confirming for a program that was changed does not open it for the rest of the session
+                    if (untouched) {
+                        Vault.unlock (paths, uid);
+                    }
+                }
+                var key = yield Vault.key (paths, app_id, uid);
+                if (untouched && !Vault.is_untouched (paths, pid, info)) {
+                    throw new ServiceError.NOT_ALLOWED ("The process changed");
+                }
+                Vault.deliver (paths, pid, memory, address, key.get_data ());
+                return "ok";
+            } finally {
+                Posix.close (memory);
+            }
         }
 
         /* JSON: what each installed app declares of the features, and how that stands for `user` */

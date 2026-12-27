@@ -176,10 +176,11 @@ namespace AppServices {
         public GenericArray<Policy> policies = new GenericArray<Policy> ();
         public GenericArray<Action> actions = new GenericArray<Action> ();
         public GenericArray<DeviceSet> devices = new GenericArray<DeviceSet> ();
-        /* `[Manifest] IdentifyCallers=yes` and `VerifyUser=yes`: what the host does for the app itself when it asks.
+        /* `[Manifest] IdentifyCallers=yes`, `VerifyUser=yes` and `KeepSecrets=yes`: what the host does for the app itself when it asks.
          * Each person allows them, and may take them back. */
         public bool identify_callers = false;
         public bool verify_user = false;
+        public bool keep_secrets = false;
 
         /* Those the app declares */
         public string[] features () {
@@ -189,6 +190,9 @@ namespace AppServices {
             }
             if (verify_user) {
                 result += VERIFY_USER;
+            }
+            if (keep_secrets) {
+                result += KEEP_SECRETS;
             }
             return result;
         }
@@ -345,9 +349,10 @@ namespace AppServices {
                 foreach (unowned var group in file.get_groups ()) {
                     var parts = group.split (" ");
                     if (group == "Manifest") {
-                        check_keys (file, group, { "App", "IdentifyCallers", "VerifyUser" });
+                        check_keys (file, group, { "App", "IdentifyCallers", "VerifyUser", "KeepSecrets" });
                         manifest.identify_callers = boolean (file, group, "IdentifyCallers", false);
                         manifest.verify_user = boolean (file, group, "VerifyUser", false);
+                        manifest.keep_secrets = boolean (file, group, "KeepSecrets", false);
                         manifest.signed_for = optional (file, group, "App");
                     } else if (parts.length != 2) {
                         throw new ManifestError.INVALID ("Unknown group [%s]", group);

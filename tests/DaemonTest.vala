@@ -324,7 +324,8 @@ Variant? call (DBusConnection bus, string method, Variant? parameters, out Error
     Variant? result = null;
     Error? error = null;
     // What the host does for an app is asked under a name of its own
-    var name = method == "IdentifyCaller" || method == "VerifyUser" ? "AppFeatures" : "AppServices";
+    var name = method == "IdentifyCaller" || method == "VerifyUser" || method == "GetVaultKey"
+        ? "AppFeatures" : "AppServices";
     bus.call_with_unix_fd_list.begin (bus.unique_name, "/com/oculusdesktop/" + name, "com.oculusdesktop." + name,
                                       method, parameters, null, DBusCallFlags.NONE, -1, fds, null, (object, res) => {
         try {
@@ -353,6 +354,133 @@ void look_like (Paths p, string? app_id) throws Error {
     } else {
         put (info, "[Application]\nname=%s\n[Instance]\napp-path=%s/app/%s/x/files\n".printf (app_id, p.flatpak, app_id));
     }
+}
+
+/* A process as the daemon sees it: the installed vault app, running its own program, or changed as `bad` says */
+void vault_process (Paths p, uint pid, string bad) throws Error {
+    var folder = Path.build_filename (p.proc, pid.to_string ());
+    var deploy = Path.build_filename (p.flatpak, "app", VAULT, "x");
+    var program = Path.build_filename (deploy, "files", "bin", "vault");
+    put (program, "the program");
+    put (Path.build_filename (deploy, "metadata"), "[Application]\nname=%s\ncommand=vault\n".printf (VAULT));
+    put (Path.build_filename (folder, "root", ".flatpak-info"),
+         "[Application]\nname=%s\n[Instance]\napp-path=%s/files\n".printf (VAULT, deploy));
+    FileUtils.unlink (Path.build_filename (folder, "exe"));
+    var other = Path.build_filename (scratch, "other-program");
+    put (other, "another");
+    assert_cmpint (FileUtils.symlink (bad == "command" ? other : program,
+                                      Path.build_filename (folder, "exe")), CompareOperator.EQ, 0);
+    put (Path.build_filename (folder, "maps"),
+         "1000-2000 rw-p 00000000 00:00 0 [heap]\n3000-4000 r-xp 00000000 08:01 7 /app/bin/vault\n"
+         + (bad == "preload" ? "5000-6000 r-xp 00000000 08:01 8 /var/home/sam/evil.so\n" : ""));
+    DirUtils.create_with_parents (Path.build_filename (folder, "map_files"), 0755);
+    put (Path.build_filename (folder, "map_files", "3000-4000"), "");
+    // A mapping of a file that is not there stands for one the system did not write
+    FileUtils.unlink (Path.build_filename (folder, "map_files", "5000-6000"));
+    put (Path.build_filename (folder, "status"), "Name:\tvault\nTracerPid:\t%s\n".printf (bad == "traced" ? "9" : "0"));
+    put (Path.build_filename (folder, "environ"), "");
+    var zeros = new uint8[8192];
+    FileUtils.set_data (Path.build_filename (folder, "mem"), zeros);
+}
+
+uint8[] written (Paths p, uint pid) throws Error {
+    uint8[] memory;
+    FileUtils.get_data (Path.build_filename (p.proc, pid.to_string (), "mem"), out memory);
+    return memory[0x1000:0x1020];
+}
+
+void test_vault () {
+    var test_bus = new TestDBus (TestDBusFlags.NONE);
+    test_bus.up ();
+    try {
+        var p = paths ();
+        p.proc = Path.build_filename (scratch, "proc");
+        p.unlocked = Path.build_filename (scratch, "unlocked");
+        p.trusted_uid = (uint) Posix.getuid ();
+        p.private_uid = (uint) Posix.getuid ();
+        // Stands in for systemd-creds: "sealing" keeps the bytes as they are
+        var creds = Path.build_filename (scratch, "creds.sh");
+        put (creds, "if [ \"$1\" = encrypt ]; then cat; else cat \"$3\"; fi\n");
+        p.creds = { "/bin/sh", creds };
+        p.tpm_check = { "true" };
+        var layout = new Layout ();
+        layout.approvals = Path.build_filename (scratch, "approvals");
+        var manager = new Manager (p, layout);
+        put (Path.build_filename (p.current (VAULT), "share", "oculus-service", "policy.ini"),
+             "[Manifest]\nApp=com.example.Vault\nKeepSecrets=yes\n");
+
+        var bus = new DBusConnection.for_address_sync (
+            test_bus.get_bus_address (),
+            DBusConnectionFlags.AUTHENTICATION_CLIENT | DBusConnectionFlags.MESSAGE_BUS_CONNECTION);
+        var polkit = new FakePolkit ();
+        bus.register_object ("/org/freedesktop/PolicyKit1/Authority", polkit);
+        var named = new MainLoop ();
+        Bus.own_name_on_connection (bus, "org.freedesktop.PolicyKit1", BusNameOwnerFlags.NONE, () => named.quit ());
+        named.run ();
+        var executor = new Executor (bus, manager);
+        bus.register_object ("/com/oculusdesktop/AppServices", executor);
+        bus.register_object ("/com/oculusdesktop/AppFeatures", new Features (executor));
+
+        var pid = (uint) Posix.getpid ();
+        var handles = new UnixFDList ();
+        handles.append ((int) pidfd_call (PIDFD_OPEN, pid, 0));
+        var ask = new Variant ("(ht)", 0, (uint64) 0x1000);
+        var none = new uint8[32];
+        Error? failure;
+
+        vault_process (p, pid, "");
+        call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_true (failure.message.contains ("NotAllowed"));
+        look_like (p, null);
+        call (bus, "SetFeature", new Variant ("(ssb)", VAULT, "keep-secrets", true), out failure);
+        assert_no_error (failure);
+        vault_process (p, pid, "");
+
+        // Not signed in with a password, and the person says no
+        polkit.allow = false;
+        var reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_no_error (failure);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "denied");
+        assert_cmpint (Memory.cmp (written (p, pid), none, 32), CompareOperator.EQ, 0);
+
+        // Yes: the key is written into the process, and the vault stays open without asking again
+        polkit.allow = true;
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+        assert_cmpstr (polkit.asked, CompareOperator.EQ, "com.oculusdesktop.appservices.unlock-vault");
+        var first = written (p, pid);
+        assert_cmpint (Memory.cmp (first, none, 32), CompareOperator.NE, 0);
+        polkit.asked = "";
+        vault_process (p, pid, "");
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+        assert_cmpstr (polkit.asked, CompareOperator.EQ, "");
+        assert_cmpint (Memory.cmp (written (p, pid), first, 32), CompareOperator.EQ, 0);
+
+        // A process that was changed is asked about, open vault or not
+        polkit.allow = false;
+        foreach (var bad in new string[] { "command", "preload", "traced" }) {
+            vault_process (p, pid, bad);
+            polkit.asked = "";
+            reply = call (bus, "GetVaultKey", ask, out failure, handles);
+            assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "denied");
+            assert_cmpstr (polkit.asked, CompareOperator.EQ, "com.oculusdesktop.appservices.unlock-vault");
+        }
+
+        // Only private memory without a file behind it is written
+        vault_process (p, pid, "");
+        call (bus, "GetVaultKey", new Variant ("(ht)", 0, (uint64) 0x3000), out failure, handles);
+        assert_true (failure != null);
+        call (bus, "GetVaultKey", new Variant ("(ht)", 0, (uint64) 0x1ff0), out failure, handles);
+        assert_true (failure != null);
+
+        p.tpm_check = { "false" };
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "unavailable");
+    } catch (Error e) {
+        assert_no_error (e);
+    }
+    test_bus.down ();
 }
 
 void test_features () {
@@ -506,6 +634,7 @@ int main (string[] args) {
     add_case ("runner", "extra-data", test_extra_data_stays_in_the_app);
     add_case ("runner", "boot-queue", test_boot_queue);
     add_case ("features", "over-the-bus", test_features);
+    add_case ("features", "vault", test_vault);
     Test.add_func ("/recovery/damaged-download", test_damaged_download);
     return Test.run ();
 }

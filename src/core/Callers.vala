@@ -12,13 +12,19 @@
 namespace AppServices {
     public const string IDENTIFY_CALLERS = "identify-callers";
     public const string VERIFY_USER = "verify-user";
-    public const string[] FEATURES = { IDENTIFY_CALLERS, VERIFY_USER };
+    public const string[] FEATURES = { IDENTIFY_CALLERS, VERIFY_USER, KEEP_SECRETS };
 
     public string feature_title (string feature) {
+        if (feature == KEEP_SECRETS) {
+            return "Keep its data locked to you";
+        }
         return feature == IDENTIFY_CALLERS ? "Identify other apps" : "Ask you to confirm it's you";
     }
 
     public string feature_detail (string feature) {
+        if (feature == KEEP_SECRETS) {
+            return "Keeps the key to its saved data in the security chip, opened when you sign in.";
+        }
         return feature == IDENTIFY_CALLERS ? "Learns which app is asking it for something."
             : "Asks for your password or PIN before it does something for you.";
     }

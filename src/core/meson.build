@@ -13,6 +13,7 @@ core_lib = static_library(
     'Platform.vala',
     'Schedule.vala',
     'Units.vala',
+    'Vault.vala',
     dependencies: core_deps + [meson.get_compiler('vala').find_library('posix')],
     vala_vapi: 'app-services-core.vapi'
 )

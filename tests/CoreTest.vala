@@ -390,7 +390,7 @@ void test_upgrade () {
         assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/env"), 0755), CompareOperator.EQ, 0);
         assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/python3"), 0755), CompareOperator.EQ, 0);
         var list = new Platform ("27.0", root).list ();
-        assert_cmpstr (list, CompareOperator.EQ, "version 27.0\nbus smbus\nfeature identify-callers\nfeature verify-user\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
+        assert_cmpstr (list, CompareOperator.EQ, "version 27.0\nbus smbus\nfeature identify-callers\nfeature keep-secrets\nfeature verify-user\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
                 + "program /usr/bin/env\nprogram /usr/bin/python3\n");
 
         var apps = Path.build_filename (root, "apps");

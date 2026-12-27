@@ -25,6 +25,13 @@ namespace AppServices {
         public string readable_offered = "/usr/share/oculus-app-services/readable.d";
         public string talk_offered = "/usr/share/oculus-app-services/talk.d";
         public string mount_program = "/usr/libexec/oculus-app-services/app-mount";
+        /* Who has signed in with a password and not out again, for their apps' vaults */
+        public string unlocked = "/run/oculus-vault";
+        public string[] creds = { "/usr/bin/systemd-creds" };
+        public string[] tpm_check = { "/usr/bin/systemd-analyze", "has-tpm2", "--quiet" };
+        /* Who owns what only the system can write, and what a process closed to other programs shows of itself */
+        public uint trusted_uid = 0;
+        public uint private_uid = 0;
 
         /* The one source whose apps may install services: Oculus's own remote. Its name and its address are both
          * required, since a bundle file makes a remote of its own and may give it any address. */

@@ -53,22 +53,39 @@ or path, with `App=` to limit it to one app.
 
 ## What the host does for an app itself
 
-`[Manifest]` may hold `IdentifyCallers=yes` and `VerifyUser=yes`, in a policy with or without services. Each person
+`[Manifest]` may hold `IdentifyCallers=yes`, `VerifyUser=yes` and `KeepSecrets=yes`, in a policy with or without services. Each person
 allows them for themselves, as part of approving the app (a supervised account needs a parent), and may take them back.
 The app needs `--system-talk-name=com.oculusdesktop.AppFeatures`, and asks at `/com/oculusdesktop/AppFeatures`, interface
 `com.oculusdesktop.AppFeatures`. The name is apart from `com.oculusdesktop.AppServices`, which Flatpak gives to no
-sandbox: it has these two methods and nothing else.
+sandbox: it has these three methods and nothing else.
 
 | Method | Answers |
 |---|---|
 | `IdentifyCaller (h pidfd) -> (s app_id, s name)` | which app that process is: an installed app by its sandbox, or a program of the read-only image by its path (not a shell or interpreter). Empty when that can't be told |
 | `VerifyUser () -> (b)` | whether the person just gave their password or PIN; asked every time |
+| `GetVaultKey (h pidfd, t address) -> (s)` | `ok`, `unavailable` (no TPM) or `denied`; on `ok`, the app's 32-byte key has been written at `address` in that process |
 
 A program the person runs outside a sandbox can start an installed app with arguments of its own, and so act as it.
 
 `SetFeature` turns one on or off for the caller, `SetFeatureFor` for another account (an administrator or parent, whose
 "off" the person cannot undo), `ListFeatures` shows how they stand, and `ListGrants` / `RevokeGrant` carry them as
-`feature:<name>`. `provides` lists `feature identify-callers` and `feature verify-user`.
+`feature:<name>`. `provides` lists `feature identify-callers`, `feature keep-secrets` and `feature verify-user`.
+
+### The vault key (`KeepSecrets=yes`)
+
+An app keeps its saved data encrypted with a key only the system holds: random, one per app and person, sealed to the
+TPM and readable by root alone. The app passes a pidfd of its own process and the address of 32 bytes on its heap.
+
+- The app must have made itself non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) first.
+- Signing in with a password opens the person's vaults until they sign out (the sign-in hook of
+  `oculus-desktop/oculus-keyring` leaves `/run/oculus-vault/<uid>`), so there is no prompt, however often the app
+  starts.
+- Otherwise, or when the process is not the installed app untouched (another command, code from a file the person can
+  write, something tracing it, or memory open to other programs), the person gives their password or PIN first.
+- The key is written into the process, never sent in a reply.
+
+This stops copied files, the keyring and most programs running as the person. It is not airtight: something that can
+drive the real app, for example on a display of its own, can use what the app opens.
 
 ## What a service may have
 

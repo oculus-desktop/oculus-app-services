@@ -37,6 +37,17 @@
     </defaults>
   </action>
 
+  <!-- For an app's vault (KeepSecrets=yes) when signing in did not open it. The message names the app. -->
+  <action id="com.oculusdesktop.appservices.unlock-vault">
+    <description>Open an app's locked data</description>
+    <message>Authentication is required to open this app's saved data</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+
   <action id="com.oculusdesktop.appservices.approve-personal">
     <description>Allow what an app asks for</description>
     <message>Authentication is required to allow what this app asks for</message>

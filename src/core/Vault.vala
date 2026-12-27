@@ -1,0 +1,209 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * SPDX-FileCopyrightText: 2026 Oculus Desktop
+ */
+
+/* A key for an app's saved data (`KeepSecrets=yes`), sealed to the computer's TPM and root-only on disk. Signing in
+ * with a password opens it: the sign-in hook leaves a mark for the person, and takes it away at sign-out. With the
+ * mark, the app's own process is handed its key without a prompt; otherwise the person confirms first.
+ *
+ * The key is never sent in a reply, which anything that shares the app's connection could read. It is written into the
+ * memory of the process that was looked at, so only that program gets it. */
+namespace AppServices {
+    public const string KEEP_SECRETS = "keep-secrets";
+
+    namespace Vault {
+        public const int KEY_LENGTH = 32;
+
+        public string mark (Paths paths, uint uid) {
+            return Path.build_filename (paths.unlocked, uid.to_string ());
+        }
+
+        public bool unlocked (Paths paths, uint uid) {
+            return FileUtils.test (mark (paths, uid), FileTest.IS_REGULAR);
+        }
+
+        public void unlock (Paths paths, uint uid) throws Error {
+            if (DirUtils.create_with_parents (paths.unlocked, 0700) != 0) {
+                throw new IOError.FAILED ("Could not create %s", paths.unlocked);
+            }
+            FileUtils.set_contents_full (mark (paths, uid), "", -1, FileSetContentsFlags.NONE, 0600);
+        }
+
+        private string process_file (Paths paths, uint pid, string name) {
+            return Path.build_filename (paths.proc, pid.to_string (), name);
+        }
+
+        private string? read (string path) {
+            string text;
+            try {
+                FileUtils.get_contents (path, out text);
+            } catch (FileError e) {
+                return null;
+            }
+            return text;
+        }
+
+        private bool owned_by (string path, uint uid) {
+            Posix.Stat info;
+            return Posix.stat (path, out info) == 0 && info.st_uid == uid;
+        }
+
+        /* The app's own program, as its deployment names it */
+        private bool runs_its_command (Paths paths, uint pid, KeyFile info) {
+            string app_path, command;
+            try {
+                app_path = info.get_string ("Instance", "app-path");
+                var metadata = new KeyFile ();
+                metadata.load_from_file (Path.build_filename (Path.get_dirname (app_path), "metadata"),
+                                         KeyFileFlags.NONE);
+                command = metadata.get_string ("Application", "command");
+            } catch (Error e) {
+                return false;
+            }
+            var program = command.has_prefix ("/app/") ? Path.build_filename (app_path, command.substring (5))
+                : Path.build_filename (app_path, "bin", command);
+            Posix.Stat running, installed;
+            if (Posix.stat (process_file (paths, pid, "exe"), out running) != 0) {
+                return false;
+            }
+            if (Posix.stat (program, out installed) != 0) {
+                return false;
+            }
+            return running.st_dev == installed.st_dev && running.st_ino == installed.st_ino
+                && installed.st_uid == paths.trusted_uid;
+        }
+
+        /* Every file it runs code from is one only the system can write: nothing preloaded or plugged in */
+        private bool runs_only_system_code (Paths paths, uint pid) {
+            var maps = read (process_file (paths, pid, "maps"));
+            if (maps == null) {
+                return false;
+            }
+            foreach (unowned var line in maps.split ("\n")) {
+                var fields = line.split (" ", 6);
+                if (fields.length < 5 || !fields[1].contains ("x") || fields[4] == "0") {
+                    continue;
+                }
+                var mapped = Path.build_filename (process_file (paths, pid, "map_files"), fields[0]);
+                if (!owned_by (mapped, paths.trusted_uid)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private bool traced (Paths paths, uint pid) {
+            var status = read (process_file (paths, pid, "status"));
+            if (status == null) {
+                return true;
+            }
+            foreach (unowned var line in status.split ("\n")) {
+                if (line.has_prefix ("TracerPid:")) {
+                    return line.substring (10).strip () != "0";
+                }
+            }
+            return true;
+        }
+
+        /* Whether the process is the installed app and nothing else: its own program, only system code, nobody
+         * attached to it, and closed to the person's other programs (which root owning its files shows) */
+        public bool is_untouched (Paths paths, uint pid, KeyFile info) {
+            return runs_its_command (paths, pid, info)
+                && runs_only_system_code (paths, pid)
+                && !traced (paths, pid)
+                && owned_by (process_file (paths, pid, "environ"), paths.private_uid);
+        }
+
+        /* Writes the key at `address` of the memory `memory` was opened on, which must be the process's own heap or
+         * other private memory with no file behind it */
+        public void deliver (Paths paths, uint pid, int memory, uint64 address, uint8[] key) throws Error {
+            var maps = read (process_file (paths, pid, "maps"));
+            var fits = false;
+            foreach (unowned var line in (maps ?? "").split ("\n")) {
+                var fields = line.split (" ", 6);
+                if (fields.length < 5 || fields[1] != "rw-p" || fields[4] != "0") {
+                    continue;
+                }
+                var ends = fields[0].split ("-");
+                uint64 start = 0, end = 0;
+                if (ends.length == 2 && uint64.try_parse (ends[0], out start, null, 16)
+                    && uint64.try_parse (ends[1], out end, null, 16)
+                    && address >= start && address < end && end - address >= key.length) {
+                    fits = true;
+                    break;
+                }
+            }
+            if (!fits) {
+                throw new IOError.INVALID_ARGUMENT ("Not a place in the app's own memory");
+            }
+            if (Posix.pwrite (memory, key, key.length, (Posix.off_t) address) != key.length) {
+                throw new IOError.FAILED ("Could not write the key");
+            }
+        }
+
+        private async Bytes run (string[] argv, Bytes? input) throws Error {
+            var flags = SubprocessFlags.STDOUT_PIPE | (input != null ? SubprocessFlags.STDIN_PIPE : 0);
+            var process = new Subprocess.newv (argv, flags);
+            Bytes output;
+            yield process.communicate_async (input, null, out output, null);
+            if (!process.get_successful ()) {
+                throw new IOError.FAILED ("%s failed", argv[0]);
+            }
+            return output;
+        }
+
+        public async bool has_tpm (Paths paths) {
+            try {
+                yield run (paths.tpm_check, null);
+                return true;
+            } catch (Error e) {
+                return false;
+            }
+        }
+
+        /* The app's key for this person, made on first use */
+        public async Bytes key (Paths paths, string app_id, uint uid) throws Error {
+            var folder = Path.build_filename (paths.state, "vault", uid.to_string ());
+            var file = Path.build_filename (folder, app_id + ".cred");
+            var name = "--name=vault-%u-%s".printf (uid, app_id);
+            if (!FileUtils.test (file, FileTest.EXISTS)) {
+                var random = new uint8[KEY_LENGTH];
+                var source = File.new_for_path ("/dev/urandom").read ();
+                size_t got;
+                source.read_all (random, out got);
+                if (DirUtils.create_with_parents (folder, 0700) != 0) {
+                    throw new IOError.FAILED ("Could not create %s", folder);
+                }
+                var argv = paths.creds;
+                argv += "encrypt";
+                argv += "--with-key=host+tpm2";
+                argv += name;
+                argv += "-";
+                argv += "-";
+                var sealed = yield run (argv, new Bytes (random));
+                Memory.set (random, 0, random.length);
+                var temporary = "%s.%u".printf (file, Random.next_int ());
+                FileUtils.set_data (temporary, sealed.get_data ());
+                FileUtils.chmod (temporary, 0600);
+                // Linked into place, so that of two first requests one key wins
+                var linked = Posix.link (temporary, file);
+                var reason = errno;
+                FileUtils.unlink (temporary);
+                if (linked != 0 && reason != Posix.EEXIST) {
+                    throw new IOError.FAILED ("Could not save %s", file);
+                }
+            }
+            var argv = paths.creds;
+            argv += "decrypt";
+            argv += name;
+            argv += file;
+            argv += "-";
+            var key = yield run (argv, null);
+            if (key.get_size () != KEY_LENGTH) {
+                throw new IOError.FAILED ("The key is damaged");
+            }
+            return key;
+        }
+    }
+}
