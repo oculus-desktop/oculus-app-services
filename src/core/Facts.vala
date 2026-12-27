@@ -184,6 +184,7 @@ namespace AppServices {
         builder.set_member_name ("identify-callers").add_boolean_value (manifest.identify_callers);
         builder.set_member_name ("verify-user").add_boolean_value (manifest.verify_user);
         builder.set_member_name ("keep-secrets").add_boolean_value (manifest.keep_secrets);
+        builder.set_member_name ("panel-indicator").add_boolean_value (manifest.panel_indicator);
 
         builder.set_member_name ("policies").begin_array ();
         foreach (unowned var p in manifest.policies.data) {

@@ -390,7 +390,7 @@ void test_upgrade () {
         assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/env"), 0755), CompareOperator.EQ, 0);
         assert_cmpint (FileUtils.chmod (Path.build_filename (root, "usr/bin/python3"), 0755), CompareOperator.EQ, 0);
         var list = new Platform ("27.0", root).list ();
-        assert_cmpstr (list, CompareOperator.EQ, "version 27.0\nbus smbus\nfeature identify-callers\nfeature keep-secrets\nfeature verify-user\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
+        assert_cmpstr (list, CompareOperator.EQ, "version 27.0\nbus smbus\nfeature identify-callers\nfeature keep-secrets\nfeature panel-indicator\nfeature verify-user\nlibrary libglib-2.0.so.0\nprogram /usr/bin/btrfs\n"
                 + "program /usr/bin/env\nprogram /usr/bin/python3\n");
 
         var apps = Path.build_filename (root, "apps");
@@ -1149,6 +1149,41 @@ void test_extra_data_size () {
 const string VAULT = "com.example.Vault";
 const string FEATURES_ONLY = "[Manifest]\nApp=com.example.Vault\nIdentifyCallers=yes\nVerifyUser=yes\n";
 
+const string PANEL = "[Manifest]\nApp=com.example.Vault\nPanelIndicator=yes\n";
+
+/* An indicator is a feature like the others, and allowing it is what gets the compositor's grant written */
+void test_panel_indicator () {
+    try {
+        var manifest = Manifest.parse ("com.example.Vault", PANEL);
+        assert_true (manifest.panel_indicator);
+        assert_cmpstr (string.joinv (" ", manifest.features ()), CompareOperator.EQ, "panel-indicator");
+        assert_true (Access.of (manifest).personal.contains ("feature:panel-indicator"));
+        assert_true (feature_detail (PANEL_INDICATOR).contains ("read the keyboard"));
+        assert_true (facts (manifest).contains ("\"panel-indicator\":true"));
+
+        var directory = Path.build_filename (DirUtils.make_tmp ("grants-XXXXXX"), "wayland-grants");
+        var mine = Path.build_filename (directory, "com.example.Vault.desktop");
+        var other = Path.build_filename (directory, "org.example.Other.desktop");
+        PanelGrants.sync (directory, {});
+        assert_false (FileUtils.test (directory, FileTest.EXISTS));
+
+        PanelGrants.sync (directory, { "com.example.Vault" });
+        string text;
+        FileUtils.get_contents (mine, out text);
+        assert_true (text.contains ("X-KDE-Wayland-Interfaces=zwlr_layer_shell_v1;oculus_panel_attach_v1;"));
+
+        // Someone else's grant is left alone, allowed or not
+        FileUtils.set_contents (other, "[Desktop Entry]\nX-KDE-Wayland-Interfaces=zwlr_layer_shell_v1;\n");
+        PanelGrants.sync (directory, { "org.example.Other" });
+        assert_false (FileUtils.test (mine, FileTest.EXISTS));
+        PanelGrants.sync (directory, {});
+        FileUtils.get_contents (other, out text);
+        assert_false (text.contains ("oculus_panel_attach_v1"));
+    } catch (Error e) {
+        Test.fail_printf ("%s", e.message);
+    }
+}
+
 /* A policy that only has features: no services needed, each person allows them */
 void test_features () {
     try {
@@ -1311,6 +1346,7 @@ void test_callers () {
 int main (string[] args) {
     Test.init (ref args);
     Test.add_func ("/features", test_features);
+    Test.add_func ("/panel-indicator", test_panel_indicator);
     Test.add_func ("/feature-switches", test_feature_switches);
     Test.add_func ("/callers", test_callers);
     Test.add_func ("/parse", test_parse);

@@ -391,6 +391,25 @@ namespace AppServices {
             return names;
         }
 
+        /* The compositor's grant for each app whose panel indicator the person allows, and for no other */
+        private void sync_panel_grants () {
+            string[] apps = {};
+            foreach (unowned var id in names_in (paths.apps ())) {
+                var manifest = load (id);
+                // The system's copy of an app can outlast its uninstall by a moment
+                if (installed (id) && manifest != null && manifest.panel_indicator
+                    && approvals.allows (id, uid, PANEL_INDICATOR)) {
+                    apps += id;
+                }
+            }
+            try {
+                PanelGrants.sync (Path.build_filename (Environment.get_user_config_dir (), "oculus-desktop",
+                                                       "wayland-grants"), apps);
+            } catch (Error e) {
+                warning ("%s", e.message);
+            }
+        }
+
         /* At sign-in and after an approval: start what the person has approved */
         [DBus (visible = false)]
         public async void start_approved () {
@@ -473,6 +492,7 @@ namespace AppServices {
             try {
                 var ids = names_in (paths.apps ());
                 string output;
+                sync_panel_grants ();
                 yield forget_uninstalled ();
                 yield run ({ "systemctl", "--user", "daemon-reload" }, out output);
                 yield stop_removed ();

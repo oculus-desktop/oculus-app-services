@@ -53,7 +53,7 @@ or path, with `App=` to limit it to one app.
 
 ## What the host does for an app itself
 
-`[Manifest]` may hold `IdentifyCallers=yes`, `VerifyUser=yes` and `KeepSecrets=yes`, in a policy with or without services. Each person
+`[Manifest]` may hold `IdentifyCallers=yes`, `VerifyUser=yes`, `KeepSecrets=yes` and `PanelIndicator=yes`, in a policy with or without services. Each person
 allows them for themselves, as part of approving the app (a supervised account needs a parent), and may take them back.
 The app needs `--system-talk-name=com.oculusdesktop.AppFeatures`, and asks at `/com/oculusdesktop/AppFeatures`, interface
 `com.oculusdesktop.AppFeatures`. The name is apart from `com.oculusdesktop.AppServices`, which Flatpak gives to no
@@ -69,7 +69,16 @@ A program the person runs outside a sandbox can start an installed app with argu
 
 `SetFeature` turns one on or off for the caller, `SetFeatureFor` for another account (an administrator or parent, whose
 "off" the person cannot undo), `ListFeatures` shows how they stand, and `ListGrants` / `RevokeGrant` carry them as
-`feature:<name>`. `provides` lists `feature identify-callers`, `feature keep-secrets` and `feature verify-user`.
+`feature:<name>`. `provides` lists `feature identify-callers`, `feature keep-secrets`, `feature panel-indicator` and
+`feature verify-user`.
+
+### A panel indicator (`PanelIndicator=yes`)
+
+The app runs `com.oculusdesktop.wingpanel --indicator=<module>` in its own sandbox, with `--socket=wayland` and
+`--talk-name=com.oculusdesktop.PanelIndicators`. While the person allows it, `oculus-app-services-agent` writes the
+grant the compositor needs for that drawing to `~/.config/oculus-desktop/wayland-grants/<app-id>.desktop`, which it reads
+when the app next starts, and the panel asks `CheckPanelIndicator (s app_id) -> (b)` before it shows the indicator. The
+grant is for the app, not only its indicator: it can draw any layer surface.
 
 ### The vault key (`KeepSecrets=yes`)
 

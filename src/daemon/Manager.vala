@@ -104,6 +104,9 @@ namespace AppServices {
                     foreach (unowned var removed in gone) {
                         yield uninstalled (removed);
                     }
+                    if (gone.length > 0) {
+                        units_changed ();
+                    }
                 } catch (Error e) {
                     debug ("%s", e.message);
                 }
@@ -243,6 +246,7 @@ namespace AppServices {
             }
 
             var link = paths.current (app_id);
+            var appeared = !FileUtils.test (link, FileTest.EXISTS);
             FileUtils.unlink (link);
             if (FileUtils.symlink (copy, link) != 0) {
                 throw new IOError.FAILED ("Could not link %s", link);
@@ -296,6 +300,10 @@ namespace AppServices {
             }
             foreach (unowned var name in stale) {
                 remove_tree (File.new_for_path (Path.build_filename (base_dir, name)));
+            }
+            // What was allowed before the app was there takes effect now, even with no unit of its own
+            if (appeared && manifest.features ().length > 0) {
+                units_changed ();
             }
         }
 

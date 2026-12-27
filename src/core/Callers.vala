@@ -12,11 +12,15 @@
 namespace AppServices {
     public const string IDENTIFY_CALLERS = "identify-callers";
     public const string VERIFY_USER = "verify-user";
-    public const string[] FEATURES = { IDENTIFY_CALLERS, VERIFY_USER, KEEP_SECRETS };
+    public const string PANEL_INDICATOR = "panel-indicator";
+    public const string[] FEATURES = { IDENTIFY_CALLERS, VERIFY_USER, KEEP_SECRETS, PANEL_INDICATOR };
 
     public string feature_title (string feature) {
         if (feature == KEEP_SECRETS) {
             return "Keep its data locked to you";
+        }
+        if (feature == PANEL_INDICATOR) {
+            return "Add an indicator to the panel";
         }
         return feature == IDENTIFY_CALLERS ? "Identify other apps" : "Ask you to confirm it's you";
     }
@@ -24,6 +28,11 @@ namespace AppServices {
     public string feature_detail (string feature) {
         if (feature == KEEP_SECRETS) {
             return "Keeps the key to its saved data in the security chip, opened when you sign in.";
+        }
+        if (feature == PANEL_INDICATOR) {
+            // What the grant really allows, which is more than the indicator
+            return "Shows its own icon and menu at the top of the screen. It can also draw over other apps and read the "
+                   + "keyboard while it does.";
         }
         return feature == IDENTIFY_CALLERS ? "Learns which app is asking it for something."
             : "Asks for your password or PIN before it does something for you.";

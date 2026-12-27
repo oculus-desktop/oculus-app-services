@@ -214,6 +214,15 @@ namespace AppServices {
             }
         }
 
+        /* Whether the panel may show `app_id`'s indicator for whoever asks, which is the person's own panel */
+        public async bool check_panel_indicator (string app_id, BusName sender) throws Error {
+            yield require_host (sender);
+            var uid = yield uid_of (sender);
+            var manifest = GLib.Application.id_is_valid (app_id) ? manager.manifest (app_id) : null;
+            return manifest != null && manifest.panel_indicator
+                   && manager.approvals.allows (app_id, uid, PANEL_INDICATOR);
+        }
+
         /* JSON: what each installed app declares of the features, and how that stands for `user` */
         public async string list_features (uint user, BusName sender) throws Error {
             yield require_host (sender);

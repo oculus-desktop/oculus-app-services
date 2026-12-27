@@ -585,6 +585,52 @@ void test_vault () {
     test_bus.down ();
 }
 
+/* The panel asks before it shows an app's indicator: only for an installed app that asks, allowed by this person */
+void test_panel_indicator () {
+    var test_bus = new TestDBus (TestDBusFlags.NONE);
+    test_bus.up ();
+    try {
+        var p = paths ();
+        p.proc = Path.build_filename (scratch, "proc");
+        var layout = new Layout ();
+        layout.approvals = Path.build_filename (scratch, "approvals");
+        var manager = new Manager (p, layout);
+        put (Path.build_filename (p.current (VAULT), "share", "oculus-service", "policy.ini"),
+             "[Manifest]\nApp=com.example.Vault\nPanelIndicator=yes\n");
+        var bus = new DBusConnection.for_address_sync (
+            test_bus.get_bus_address (),
+            DBusConnectionFlags.AUTHENTICATION_CLIENT | DBusConnectionFlags.MESSAGE_BUS_CONNECTION);
+        bus.register_object ("/com/oculusdesktop/AppServices", new Executor (bus, manager));
+        var uid = (uint) Posix.getuid ();
+        Error? failure;
+        var ask = new Variant ("(s)", VAULT);
+
+        look_like (p, null);
+        var reply = call (bus, "CheckPanelIndicator", ask, out failure);
+        assert_no_error (failure);
+        assert_false (reply.get_child_value (0).get_boolean ());
+
+        manager.approvals.allow_feature (VAULT, uid, PANEL_INDICATOR);
+        reply = call (bus, "CheckPanelIndicator", ask, out failure);
+        assert_true (reply.get_child_value (0).get_boolean ());
+        reply = call (bus, "CheckPanelIndicator", new Variant ("(s)", "org.example.Browser"), out failure);
+        assert_false (reply.get_child_value (0).get_boolean ());
+
+        manager.approvals.turn_off (VAULT, uid, PANEL_INDICATOR);
+        reply = call (bus, "CheckPanelIndicator", ask, out failure);
+        assert_false (reply.get_child_value (0).get_boolean ());
+
+        // An app has no say in this
+        look_like (p, VAULT);
+        call (bus, "CheckPanelIndicator", ask, out failure);
+        assert_true (failure != null && failure.message.contains ("An app may not ask this"));
+        bus.close_sync ();
+    } catch (Error e) {
+        Test.fail_printf ("%s", e.message);
+    }
+    test_bus.down ();
+}
+
 void test_features () {
     var test_bus = new TestDBus (TestDBusFlags.NONE);
     test_bus.up ();
@@ -736,6 +782,7 @@ int main (string[] args) {
     add_case ("runner", "extra-data", test_extra_data_stays_in_the_app);
     add_case ("runner", "boot-queue", test_boot_queue);
     add_case ("features", "over-the-bus", test_features);
+    add_case ("features", "panel-indicator", test_panel_indicator);
     add_case ("features", "vault", test_vault);
     Test.add_func ("/recovery/damaged-download", test_damaged_download);
     return Test.run ();
