@@ -408,6 +408,10 @@ void test_vault () {
         var p = paths ();
         p.proc = Path.build_filename (scratch, "proc");
         p.unlocked = Path.build_filename (scratch, "unlocked");
+        p.logind = Path.build_filename (scratch, "logind");
+        var me = "%u".printf ((uint) Posix.getuid ());
+        put (Path.build_filename (p.logind, "users", me), "NAME=sam\nDISPLAY=7\n");
+        put (Path.build_filename (p.logind, "sessions", "7"), "UID=%s\nSTATE=active\n".printf (me));
         p.trusted_uid = (uint) Posix.getuid ();
         p.private_uid = (uint) Posix.getuid ();
         // Stands in for systemd-creds: "sealing" keeps the bytes as they are
@@ -489,6 +493,30 @@ void test_vault () {
         vault_process (p, pid, "");
         quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
         assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+
+        // The session the mark names has ended, or is on its way out: nobody is signed in by it
+        var session = Path.build_filename (p.logind, "sessions", "7");
+        polkit.allow = false;
+        put (session, "UID=%s\nSTATE=closing\n".printf (me));
+        vault_process (p, pid, "");
+        quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "locked");
+        FileUtils.unlink (session);
+        quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "locked");
+        put (session, "UID=%s\nSTATE=active\n".printf (me));
+
+        // With no desktop session to tie it to, a confirmation opens nothing for later
+        polkit.allow = true;
+        FileUtils.unlink (Path.build_filename (p.unlocked, me));
+        put (Path.build_filename (p.logind, "users", me), "NAME=sam\n");
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+        quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "locked");
+        put (Path.build_filename (p.logind, "users", me), "NAME=sam\nDISPLAY=7\n");
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        polkit.allow = false;
 
         // A process that was changed is asked about, open vault or not
         polkit.allow = false;

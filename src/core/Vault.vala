@@ -19,15 +19,36 @@ namespace AppServices {
             return Path.build_filename (paths.unlocked, uid.to_string ());
         }
 
-        public bool unlocked (Paths paths, uint uid) {
-            return FileUtils.test (mark (paths, uid), FileTest.IS_REGULAR);
+        private bool has_line (string text, string line) {
+            return line in text.split ("\n");
         }
 
+        /* The mark names a logind session, and counts while that session lives */
+        public bool unlocked (Paths paths, uint uid) {
+            var session = read (mark (paths, uid));
+            if (session == null || !Regex.match_simple ("^[A-Za-z0-9]+$", session.strip ())) {
+                return false;
+            }
+            var record = read (Path.build_filename (paths.logind, "sessions", session.strip ()));
+            return record != null && has_line (record, "UID=%u".printf (uid)) && !has_line (record, "STATE=closing");
+        }
+
+        /* Until the end of the person's desktop session; with none to tie it to, the next start asks again */
         public void unlock (Paths paths, uint uid) throws Error {
+            var user = read (Path.build_filename (paths.logind, "users", uid.to_string ()));
+            var session = "";
+            foreach (unowned var line in (user ?? "").split ("\n")) {
+                if (line.has_prefix ("DISPLAY=")) {
+                    session = line.substring (8);
+                }
+            }
+            if (session == "") {
+                return;
+            }
             if (DirUtils.create_with_parents (paths.unlocked, 0700) != 0) {
                 throw new IOError.FAILED ("Could not create %s", paths.unlocked);
             }
-            FileUtils.set_contents_full (mark (paths, uid), "", -1, FileSetContentsFlags.NONE, 0600);
+            FileUtils.set_contents_full (mark (paths, uid), session, -1, FileSetContentsFlags.NONE, 0600);
         }
 
         private string process_file (Paths paths, uint pid, string name) {

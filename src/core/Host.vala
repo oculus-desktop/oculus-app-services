@@ -27,6 +27,8 @@ namespace AppServices {
         public string mount_program = "/usr/libexec/oculus-app-services/app-mount";
         /* Who has signed in with a password and not out again, for their apps' vaults */
         public string unlocked = "/run/oculus-vault";
+        // logind's records of sessions and people
+        public string logind = "/run/systemd";
         public string[] creds = { "/usr/bin/systemd-creds" };
         public string[] tpm_check = { "/usr/bin/systemd-analyze", "has-tpm2", "--quiet" };
         /* Who owns what only the system can write, and what a process closed to other programs shows of itself */

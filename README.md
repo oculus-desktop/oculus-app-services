@@ -78,7 +78,8 @@ TPM and readable by root alone. The app passes a pidfd of its own process and th
 
 - The app must have made itself non-dumpable (`prctl(PR_SET_DUMPABLE, 0)`) first.
 - Signing in with a password opens the person's vaults until they sign out (the sign-in hook of
-  `oculus-desktop/oculus-keyring` leaves `/run/oculus-vault/<uid>`), so there is no prompt, however often the app
+  `oculus-desktop/oculus-keyring` leaves `/run/oculus-vault/<uid>`, naming the logind session, and it counts only
+  while that session lives), so there is no prompt, however often the app
   starts.
 - Otherwise, or when the process is not the installed app untouched (another command, code from a file the person can
   write, a library or plugin search path outside `/app` and `/usr`, something tracing it, or memory open to other
