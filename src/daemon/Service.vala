@@ -35,9 +35,11 @@ namespace AppServices {
         }
 
         /* For an app allowed to keep its data locked: writes its 32-byte key at `address` of the memory of the
-         * process `process` (a pidfd), which is the caller's own. "ok", "unavailable" (no TPM) or "denied". */
-        public async string get_vault_key (UnixInputStream process, uint64 address, BusName sender) throws Error {
-            return yield executor.get_vault_key (process, address, sender);
+         * process `process` (a pidfd), which is the caller's own. "ok", "unavailable" (no TPM), "denied", or
+         * "locked" when the person would have to confirm and `may_prompt` is false. */
+        public async string get_vault_key (UnixInputStream process, uint64 address, bool may_prompt, BusName sender)
+        throws Error {
+            return yield executor.get_vault_key (process, address, may_prompt, sender);
         }
     }
 
@@ -142,7 +144,8 @@ namespace AppServices {
         }
 
         [DBus (visible = false)]
-        public async string get_vault_key (UnixInputStream process, uint64 address, BusName sender) throws Error {
+        public async string get_vault_key (UnixInputStream process, uint64 address, bool may_prompt, BusName sender)
+        throws Error {
             uint uid;
             var app_id = yield asker (sender, KEEP_SECRETS, out uid);
             var paths = manager.paths;
@@ -168,20 +171,23 @@ namespace AppServices {
                     return "unavailable";
                 }
                 var untouched = Vault.is_untouched (paths, pid, info);
-                if (!untouched || !Vault.unlocked (paths, uid)) {
+                var silent = untouched && Vault.unlocked (paths, uid);
+                if (!silent) {
+                    if (!may_prompt) {
+                        return "locked";
+                    }
                     var details = new HashTable<string, string> (str_hash, str_equal);
                     details["polkit.message"] = "Confirm it's you to open the saved data of %s".printf (app_name (app_id))
                         .replace ("$(", "$ (");
                     if (!(yield authorized (sender, "com.oculusdesktop.appservices.unlock-vault", details))) {
                         return "denied";
                     }
-                    // Confirming for a program that was changed does not open it for the rest of the session
-                    if (untouched) {
-                        Vault.unlock (paths, uid);
-                    }
+                    // As a password sign-in would: untouched programs are not asked again until sign-out. A program
+                    // that has drawn its window has code of its own making mapped, so it can't be asked to be one.
+                    Vault.unlock (paths, uid);
                 }
                 var key = yield Vault.key (paths, app_id, uid);
-                if (untouched && !Vault.is_untouched (paths, pid, info)) {
+                if (silent && !Vault.is_untouched (paths, pid, info)) {
                     throw new ServiceError.NOT_ALLOWED ("The process changed");
                 }
                 Vault.deliver (paths, pid, memory, address, key.get_data ());

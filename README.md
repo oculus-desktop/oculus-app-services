@@ -63,7 +63,7 @@ sandbox: it has these three methods and nothing else.
 |---|---|
 | `IdentifyCaller (h pidfd) -> (s app_id, s name)` | which app that process is: an installed app by its sandbox, or a program of the read-only image by its path (not a shell or interpreter). Empty when that can't be told |
 | `VerifyUser () -> (b)` | whether the person just gave their password or PIN; asked every time |
-| `GetVaultKey (h pidfd, t address) -> (s)` | `ok`, `unavailable` (no TPM) or `denied`; on `ok`, the app's 32-byte key has been written at `address` in that process |
+| `GetVaultKey (h pidfd, t address, b may_prompt) -> (s)` | `ok`, `unavailable` (no TPM), `denied` or `locked`; on `ok`, the app's 32-byte key has been written at `address` in that process |
 
 A program the person runs outside a sandbox can start an installed app with arguments of its own, and so act as it.
 
@@ -81,7 +81,12 @@ TPM and readable by root alone. The app passes a pidfd of its own process and th
   `oculus-desktop/oculus-keyring` leaves `/run/oculus-vault/<uid>`), so there is no prompt, however often the app
   starts.
 - Otherwise, or when the process is not the installed app untouched (another command, code from a file the person can
-  write, something tracing it, or memory open to other programs), the person gives their password or PIN first.
+  write, a library or plugin search path outside `/app` and `/usr`, something tracing it, or memory open to other
+  programs), the person gives their password or PIN first. That opens the session, as signing in with it would.
+- With `may_prompt` false nobody is asked and the answer is `locked`. An app asks this way, and waits for the answer,
+  at the very start of `main()`: once it draws, graphics drivers and script engines map code of their own, and it no
+  longer counts as untouched.
+- Plugins an app loads later from the person's own folders (Vulkan layers, for one) are not seen by these checks.
 - The key is written into the process, never sent in a reply.
 
 This stops copied files, the keyring and most programs running as the person. It is not airtight: something that can

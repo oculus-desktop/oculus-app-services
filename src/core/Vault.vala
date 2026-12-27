@@ -93,6 +93,50 @@ namespace AppServices {
             return true;
         }
 
+        /* Where libraries and plugins are looked for, as variables a start can set. Each must stay on folders the system
+         * or the app itself installed: plugins load after the key was handed out. */
+        private const string[] SEARCH_PATHS = {
+            "LD_LIBRARY_PATH", "GIO_MODULE_DIR", "GIO_EXTRA_MODULES", "GTK_PATH", "GTK_EXE_PREFIX",
+            "GTK_IM_MODULE_FILE", "GDK_PIXBUF_MODULE_FILE", "GDK_PIXBUF_MODULEDIR", "GST_PLUGIN_PATH",
+            "GST_PLUGIN_SYSTEM_PATH", "LIBGL_DRIVERS_PATH", "GBM_BACKENDS_PATH", "LIBVA_DRIVERS_PATH",
+            "VK_ICD_FILENAMES", "VK_DRIVER_FILES", "VK_ADD_DRIVER_FILES", "VK_LAYER_PATH", "VK_ADD_LAYER_PATH",
+            "__EGL_VENDOR_LIBRARY_DIRS", "__EGL_VENDOR_LIBRARY_FILENAMES", "WEBKIT_EXEC_PATH",
+            "WEBKIT_INJECTED_BUNDLE_PATH", "SPA_PLUGIN_DIR", "PIPEWIRE_MODULE_DIR", "OPENSSL_CONF", "OPENSSL_MODULES"
+        };
+
+        private bool starts_from_system_paths (Paths paths, uint pid) {
+            uint8[] environment;
+            try {
+                FileUtils.get_data (process_file (paths, pid, "environ"), out environment);
+            } catch (FileError e) {
+                return false;
+            }
+            var start = 0;
+            for (var i = 0; i < environment.length; i++) {
+                if (environment[i] != 0) {
+                    continue;
+                }
+                var pair = ((string) ((uint8*) environment + start)).split ("=", 2);
+                start = i + 1;
+                if (pair.length != 2 || pair[1] == "") {
+                    continue;
+                }
+                if (pair[0] == "LD_PRELOAD" || pair[0] == "LD_AUDIT") {
+                    return false;
+                }
+                if (!(pair[0] in SEARCH_PATHS)) {
+                    continue;
+                }
+                foreach (unowned var folder in pair[1].split (":")) {
+                    if (folder != "" && (!(folder.has_prefix ("/app/") || folder.has_prefix ("/usr/"))
+                                         || folder.contains ("/.."))) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
         private string? status_of (Paths paths, uint pid, string field) {
             var status = read (process_file (paths, pid, "status"));
             foreach (unowned var line in (status ?? "").split ("\n")) {
@@ -118,11 +162,13 @@ namespace AppServices {
         }
 
         /* Whether the process is the installed app and nothing else: its own program, only system code, nobody
-         * attached to it, and closed to the person's other programs (which root owning its files shows) */
+         * attached to it, nothing pointing it at other code, and closed to the person's other programs (which root
+         * owning its files shows) */
         public bool is_untouched (Paths paths, uint pid, KeyFile info) {
             return runs_its_command (paths, pid, info)
                 && runs_only_system_code (paths, pid)
                 && !traced (paths, pid)
+                && starts_from_system_paths (paths, pid)
                 && owned_by (process_file (paths, pid, "environ"), paths.private_uid);
         }
 

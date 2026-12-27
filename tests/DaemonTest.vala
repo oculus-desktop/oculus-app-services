@@ -380,7 +380,17 @@ void vault_process (Paths p, uint pid, string bad) throws Error {
     var uid = (uint) Posix.getuid () + (bad == "account" ? 1 : 0);
     put (Path.build_filename (folder, "status"), "Name:\tvault\nTracerPid:\t%s\nUid:\t%u\t%u\t%u\t%u\n"
          .printf (bad == "traced" ? "9" : "0", uid, uid, uid, uid));
-    put (Path.build_filename (folder, "environ"), "");
+    var environment = "LD_LIBRARY_PATH=/app/lib\nHOME=/var/home/sam\n"
+        + (bad == "modules" ? "GIO_EXTRA_MODULES=/usr/lib64/gio:/var/home/sam/modules\n" : "")
+        + (bad == "loader" ? "LD_PRELOAD=/usr/lib64/any.so\n" : "");
+    // As the kernel gives them, each ended by a zero byte
+    var bytes = environment.data.copy ();
+    for (var i = 0; i < bytes.length; i++) {
+        if (bytes[i] == '\n') {
+            bytes[i] = 0;
+        }
+    }
+    FileUtils.set_data (Path.build_filename (folder, "environ"), bytes);
     var zeros = new uint8[8192];
     FileUtils.set_data (Path.build_filename (folder, "mem"), zeros);
 }
@@ -426,7 +436,8 @@ void test_vault () {
         var pid = (uint) Posix.getpid ();
         var handles = new UnixFDList ();
         handles.append ((int) pidfd_call (PIDFD_OPEN, pid, 0));
-        var ask = new Variant ("(ht)", 0, (uint64) 0x1000);
+        var ask = new Variant ("(htb)", 0, (uint64) 0x1000, true);
+        var quietly = new Variant ("(htb)", 0, (uint64) 0x1000, false);
         var none = new uint8[32];
         Error? failure;
 
@@ -438,7 +449,13 @@ void test_vault () {
         assert_no_error (failure);
         vault_process (p, pid, "");
 
-        // Not signed in with a password, and the person says no
+        // Not signed in with a password: asked quietly, it says so and prompts nobody
+        polkit.asked = "";
+        var quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "locked");
+        assert_cmpstr (polkit.asked, CompareOperator.EQ, "");
+
+        // Prompted, the person says no
         polkit.allow = false;
         var reply = call (bus, "GetVaultKey", ask, out failure, handles);
         assert_no_error (failure);
@@ -459,10 +476,26 @@ void test_vault () {
         assert_cmpstr (polkit.asked, CompareOperator.EQ, "");
         assert_cmpint (Memory.cmp (written (p, pid), first, 32), CompareOperator.EQ, 0);
 
+        // Open, so a quiet request is answered
+        vault_process (p, pid, "");
+        quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+
+        // Confirming for one that is no longer untouched opens the session too, as a password sign-in would
+        FileUtils.unlink (Path.build_filename (p.unlocked, "%u".printf ((uint) Posix.getuid ())));
+        vault_process (p, pid, "preload");
+        reply = call (bus, "GetVaultKey", ask, out failure, handles);
+        assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+        vault_process (p, pid, "");
+        quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+        assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "ok");
+
         // A process that was changed is asked about, open vault or not
         polkit.allow = false;
-        foreach (var bad in new string[] { "command", "preload", "traced" }) {
+        foreach (var bad in new string[] { "command", "preload", "traced", "modules", "loader" }) {
             vault_process (p, pid, bad);
+            quiet = call (bus, "GetVaultKey", quietly, out failure, handles);
+            assert_cmpstr (quiet.get_child_value (0).get_string (), CompareOperator.EQ, "locked");
             polkit.asked = "";
             reply = call (bus, "GetVaultKey", ask, out failure, handles);
             assert_cmpstr (reply.get_child_value (0).get_string (), CompareOperator.EQ, "denied");
@@ -476,9 +509,9 @@ void test_vault () {
 
         // Only private memory without a file behind it is written
         vault_process (p, pid, "");
-        call (bus, "GetVaultKey", new Variant ("(ht)", 0, (uint64) 0x3000), out failure, handles);
+        call (bus, "GetVaultKey", new Variant ("(htb)", 0, (uint64) 0x3000, true), out failure, handles);
         assert_true (failure != null);
-        call (bus, "GetVaultKey", new Variant ("(ht)", 0, (uint64) 0x1ff0), out failure, handles);
+        call (bus, "GetVaultKey", new Variant ("(htb)", 0, (uint64) 0x1ff0, true), out failure, handles);
         assert_true (failure != null);
 
         p.tpm_check = { "false" };
