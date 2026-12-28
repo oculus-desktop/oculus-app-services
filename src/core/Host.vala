@@ -35,6 +35,78 @@ namespace AppServices {
         public uint trusted_uid = 0;
         public uint private_uid = 0;
 
+        /* Every /usr this process has seen, held open. A program started before system extensions were merged again runs
+         * from one that is no longer in the tree, and while it is held its device number can't go to another filesystem. */
+        private int[] held_usr = {};
+
+        public void remember_usr () {
+            Posix.Stat present, held;
+            var usr = Path.build_filename (root, "usr");
+            if (Posix.stat (usr, out present) != 0) {
+                return;
+            }
+            foreach (var fd in held_usr) {
+                if (Posix.fstat (fd, out held) == 0 && held.st_dev == present.st_dev) {
+                    return;
+                }
+            }
+            var opened = Posix.open (usr, Posix.O_RDONLY | Posix.O_CLOEXEC);
+            if (opened >= 0) {
+                held_usr += opened;
+            }
+        }
+
+        /* Where the file at `running` was, when it is the very file at `exe` of a /usr held: the kernel names a file of a
+         * replaced /usr from that /usr, as /libexec/tool */
+        public string? earlier_program (string exe, string running) {
+            Posix.Stat file, held;
+            if (Posix.stat (running, out file) != 0) {
+                return null;
+            }
+            foreach (var fd in held_usr) {
+                if (Posix.stat (Path.build_filename ("/proc/self/fd/%d".printf (fd), exe), out held) == 0
+                    && held.st_dev == file.st_dev && held.st_ino == file.st_ino) {
+                    return Path.build_filename ("/usr", exe);
+                }
+            }
+            return null;
+        }
+
+        /* Whether the system extension `name` is merged from `image` as it is now: merging it again would leave every
+         * program that is running on a /usr that is gone */
+        public bool extension_merged (string name, string image) {
+            var merged = Path.build_filename (root, "usr/lib/extension-release.d", "extension-release." + name);
+            if (!FileUtils.test (merged, FileTest.EXISTS)) {
+                return false;
+            }
+            try {
+                string recorded;
+                FileUtils.get_contents (extension_record (name), out recorded);
+                return recorded == checksum (image);
+            } catch (FileError e) {
+                return false;
+            }
+        }
+
+        /* Notes what was merged; a null `image` for one that was taken away */
+        public void record_extension (string name, string? image) throws FileError {
+            if (image == null) {
+                FileUtils.unlink (extension_record (name));
+                return;
+            }
+            DirUtils.create_with_parents (Path.get_dirname (extension_record (name)), 0755);
+            FileUtils.set_contents (extension_record (name), checksum (image));
+        }
+
+        private string extension_record (string name) {
+            return Path.build_filename (state, "sysext-merged", name);
+        }
+
+        private static string checksum (string path) throws FileError {
+            var file = new MappedFile (path, false);
+            return Checksum.compute_for_bytes (ChecksumType.SHA256, file.get_bytes ());
+        }
+
         /* The one source whose apps may install services: Oculus's own remote. Its name and its address are both
          * required, since a bundle file makes a remote of its own and may give it any address. */
         public const string TRUSTED_REMOTE = "oculus";

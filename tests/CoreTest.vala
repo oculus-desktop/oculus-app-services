@@ -1305,6 +1305,47 @@ void test_callers () {
         }
         assert_true (Callers.system_program (paths, 99) == null);
 
+        // Merging system extensions replaces /usr: a program running from the one before is named from it, as bin/tool.
+        // Only the very file of a /usr that was seen counts.
+        var usr = Path.build_filename (paths.root, "usr");
+        var before = Path.build_filename (folder, "usr-before");
+        assert_cmpint (FileUtils.rename (usr, before), CompareOperator.EQ, 0);
+        DirUtils.create_with_parents (Path.build_filename (usr, "bin"), 0755);
+        FileUtils.set_contents (Path.build_filename (usr, "bin/tool"), "newer");
+        var stranded = Path.build_filename (paths.proc, "21");
+        DirUtils.create_with_parents (Path.build_filename (stranded, "bin"), 0755);
+        File.new_for_path (Path.build_filename (stranded, "root")).make_symbolic_link (paths.root);
+        assert_cmpint (Posix.link (Path.build_filename (before, "bin/tool"), Path.build_filename (stranded, "bin/tool")),
+                       CompareOperator.EQ, 0);
+        File.new_for_path (Path.build_filename (stranded, "exe")).make_symbolic_link ("bin/tool");
+        assert_cmpstr (Callers.system_program (paths, 21), CompareOperator.EQ, "/usr/bin/tool");
+        // Seeing the new /usr as well keeps the one before
+        paths.remember_usr ();
+        assert_cmpstr (Callers.system_program (paths, 21), CompareOperator.EQ, "/usr/bin/tool");
+        assert_true (paths.earlier_program ("/bin/tool", Path.build_filename (paths.root, "home/sam/bin/tool")) == null);
+        assert_true (paths.earlier_program ("/bin/tool", Path.build_filename (folder, "gone")) == null);
+        var unseen = new Paths ();
+        unseen.root = paths.root;
+        unseen.proc = paths.proc;
+        assert_true (Callers.system_program (unseen, 21) == null);
+
+        // A system extension is merged again only when it, or what is merged, changed
+        paths.state = Path.build_filename (folder, "state");
+        var image = Path.build_filename (folder, "example.raw");
+        FileUtils.set_contents (image, "one");
+        assert_false (paths.extension_merged ("example", image));
+        var release = Path.build_filename (usr, "lib/extension-release.d");
+        DirUtils.create_with_parents (release, 0755);
+        FileUtils.set_contents (Path.build_filename (release, "extension-release.example"), "ID=_any\n");
+        assert_false (paths.extension_merged ("example", image));
+        paths.record_extension ("example", image);
+        assert_true (paths.extension_merged ("example", image));
+        FileUtils.set_contents (image, "two");
+        assert_false (paths.extension_merged ("example", image));
+        paths.record_extension ("example", image);
+        paths.record_extension ("example", null);
+        assert_false (paths.extension_merged ("example", image));
+
         // A container has a root of its own, however its programs are named
         var container = Path.build_filename (paths.proc, "20");
         var theirs = Path.build_filename (folder, "container");

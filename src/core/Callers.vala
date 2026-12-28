@@ -96,6 +96,7 @@ namespace AppServices {
         /* The program of the image a process runs, as its path there, else null */
         public string? system_program (Paths paths, uint pid) {
             var process = Path.build_filename (paths.proc, pid.to_string ());
+            paths.remember_usr ();
             // A container, or anything else with a /usr of its own, is not the image
             if (sandboxed (paths, pid) || !same_file (Path.build_filename (process, "root"), paths.root)) {
                 return null;
@@ -110,12 +111,21 @@ namespace AppServices {
             if (paths.root != "/" && program.has_prefix (paths.root + "/")) {
                 program = program.substring (paths.root.length);
             }
+            var earlier = false;
+            if (!program.has_prefix ("/usr/")) {
+                var found = paths.earlier_program (program, Path.build_filename (process, "exe"));
+                if (found != null) {
+                    program = found;
+                    earlier = true;
+                }
+            }
             var name = Path.get_basename (program);
             // /usr/local is the computer's own, not the image's
             if (!program.has_prefix ("/usr/") || program.has_prefix ("/usr/local/") || program.contains ("/../")
                 || name in Manifest.RUNNERS || name in INTERPRETERS || name.has_prefix ("python")
                 || name.has_prefix ("ld-")
-                || !same_file (Path.build_filename (process, "exe"), Path.build_filename (paths.root, program))) {
+                || (!earlier
+                    && !same_file (Path.build_filename (process, "exe"), Path.build_filename (paths.root, program)))) {
                 return null;
             }
             return program;

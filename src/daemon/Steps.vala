@@ -142,13 +142,24 @@ namespace AppServices {
                 // Nothing was merged before
             }
             string ignored;
+            Posix.Stat info;
+            var present = Posix.lstat (image, out info) == 0;
+            // Nothing new: merging again would strand every program that is running on the old /usr
+            if (present && paths.extension_merged (action.sysext, image)) {
+                foreach (unowned var unit in known.split ("\n")) {
+                    if (unit.has_suffix (".socket")) {
+                        yield AppServices.run ({ "systemctl", "start", unit }, out ignored);
+                    }
+                }
+                return;
+            }
             foreach (unowned var unit in known.split ("\n")) {
                 if (Regex.match_simple ("^[A-Za-z0-9_.@-]+\\.(socket|service)$", unit)) {
                     yield AppServices.run ({ "systemctl", "stop", unit }, out ignored);
                 }
             }
-            Posix.Stat info;
-            if (Posix.lstat (image, out info) == 0) {
+            paths.remember_usr ();
+            if (present) {
                 if (!Posix.S_ISREG (info.st_mode)) {
                     throw new ServiceError.FAILED ("%s is not a plain file", image);
                 }
@@ -159,6 +170,8 @@ namespace AppServices {
                 DirUtils.create_with_parents (Path.get_dirname (units_file), 0755);
                 FileUtils.set_contents (units_file, string.joinv ("\n", units));
                 yield must_run ({ "systemd-sysext", "refresh", "--always-refresh=yes" });
+                paths.remember_usr ();
+                paths.record_extension (action.sysext, image);
                 foreach (unowned var unit in units) {
                     if (unit.has_suffix (".socket")) {
                         yield AppServices.run ({ "systemctl", "restart", unit }, out ignored);
@@ -167,7 +180,9 @@ namespace AppServices {
                 return;
             }
             FileUtils.unlink (units_file);
+            paths.record_extension (action.sysext, null);
             yield must_run ({ "systemd-sysext", "refresh", "--always-refresh=yes" });
+            paths.remember_usr ();
         }
 
         /* What the program made carries the labels of the place it made them in (a private /tmp), which the system would refuse

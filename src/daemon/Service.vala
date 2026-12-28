@@ -508,7 +508,9 @@ namespace AppServices {
                                              out string output) throws Error {
             var pid = yield pid_of (sender);
             var program = Posix.realpath ("/proc/%u/exe".printf (pid));
-            if (program != "/usr/bin/com.oculusdesktop.settings-daemon") {
+            // The second knows one that was running before system extensions were merged again
+            if (program != "/usr/bin/com.oculusdesktop.settings-daemon"
+                && Callers.system_program (manager.paths, pid) != "/usr/bin/com.oculusdesktop.settings-daemon") {
                 throw new ServiceError.NOT_ALLOWED ("Only the settings daemon may ask this");
             }
             var uid = yield uid_of (sender);

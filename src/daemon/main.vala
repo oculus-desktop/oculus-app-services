@@ -5,6 +5,8 @@
 
 int main (string[] args) {
     var manager = new AppServices.Manager (new AppServices.Paths (), new AppServices.Layout ());
+    // Held from the start, for programs that will be running from it after system extensions are merged again
+    manager.paths.remember_usr ();
     var loop = new MainLoop ();
 
     // Before anyone's home is in use: only the queued boot actions
