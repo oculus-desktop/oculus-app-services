@@ -1,0 +1,61 @@
+* Mon Dec 28 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-18
+- Don't log an assertion when a system extension is installed for the first time
+
+* Mon Dec 28 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-17
+- fix: don't lose track of system programs when system extensions are merged again
+
+* Sun Dec 27 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-16
+- fix: don't refuse an app its access while the version just installed is still being set up
+
+* Sun Dec 27 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-15
+- feat: let a person allow an app a panel indicator ([Manifest] PanelIndicator=yes)
+
+* Sun Dec 27 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-14
+- fix: replace a saved app key that can no longer be opened, once the person confirms
+
+* Sun Dec 27 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-13
+- fix: count a password sign-in only while its login session lives
+- fix: find a low program in map_files, which does not pad its addresses
+- feat: ask for a vault key without prompting, and check search paths
+- fix: give a vault key only to the person's own process
+- feat: keep an app's vault key, opened by signing in
+
+* Sun Dec 27 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-12
+- test: the parent's switch is tested on a person's account
+- feat: identify callers and confirm the user, for apps that ask
+
+* Sat Dec 26 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-11
+- test: move shared setup and cleanup into GLib.Test fixtures
+
+* Sat Dec 26 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-10
+- test: use the GTestUtils assertions instead of plain assert()
+
+* Fri Dec 25 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-9
+- test: buses kept to an app, and the device nodes taken back when rules change
+- feat: a uinput bus, offered to WiVRn alone
+
+* Fri Dec 25 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-8
+- ci: release from a green main
+- test: cover the daemon's steps and boot queue; run tests in CI
+
+* Tue Dec 22 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-7
+- Run an app's install and launch actions, make system extensions and keep owned folders for it
+
+* Sun Dec 20 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-6
+- Look up a systemd-homed account from a root action's sandbox
+
+* Sun Dec 20 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-5
+- Download a damaged extension again, count extra data in progress, log failed steps
+
+* Sun Dec 20 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-4
+- Let apps name the hardware they use, check who calls a service, and refuse people blocked from the app
+
+* Sun Dec 20 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-3
+- Install extensions from the OCI remote, clean up unused apps, list host steps
+
+* Sun Dec 20 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-2
+- Contain root actions; the host installs extensions, switches units and shares folders
+
+* Sat Dec 19 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-1
+- Initial package
+
